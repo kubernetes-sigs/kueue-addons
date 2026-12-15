@@ -53,6 +53,9 @@ LD_FLAGS += -X '$(version_pkg).BuildDate=$(shell date -u +%Y-%m-%dT%H:%M:%SZ)'
 GINKGO = $(BIN_DIR)/ginkgo
 ENVTEST = $(BIN_DIR)/setup-envtest
 KUSTOMIZE = $(BIN_DIR)/kustomize
+GOLANGCI_LINT = $(BIN_DIR)/golangci-lint
+
+GO_FMT ?= gofmt
 
 # ENVTEST_K8S_VERSION refers to the version of kubebuilder assets to be downloaded by envtest binary.
 ENVTEST_K8S_VERSION ?= 1.37
@@ -104,6 +107,33 @@ kueue-crds: kustomize ## Render the kueue CRDs used by the integration tests.
 	$(KUSTOMIZE) build $(KUEUE_MODULE_DIR)/config/components/crd > $(CRD_OUTPUT_DIR)/crds-with-webhooks.yaml
 	$(KUSTOMIZE) build $(KUEUE_MODULE_DIR)/config/components/crd/alpha > $(CRD_OUTPUT_DIR)/crds-alpha.yaml
 
+##@ Verify
+
+.PHONY: verify
+verify: gomod-verify fmt-verify ci-lint ## Run all verification checks.
+
+.PHONY: gomod-verify
+gomod-verify: ## Verify go.mod / go.sum are tidy and unchanged.
+	$(GO_CMD) mod tidy
+	$(GO_CMD) -C $(HACK_TOOLS_DIR) mod tidy
+	git --no-pager diff --exit-code go.mod go.sum $(HACK_TOOLS_DIR)/go.mod $(HACK_TOOLS_DIR)/go.sum
+
+.PHONY: fmt-verify
+fmt-verify: ## Verify Go code formatting (no changes allowed).
+	@out=`$(GO_FMT) -l -d $$(git ls-files '*.go')` || [ -n "$$out" ] || exit 1; \
+	if [ -n "$$out" ]; then \
+		echo "$$out"; \
+		exit 1; \
+	fi
+
+.PHONY: ci-lint
+ci-lint: golangci-lint ## Run golangci-lint.
+	$(GOLANGCI_LINT) run -v $(GOLANGCI_LINT_FIX) --timeout 15m0s --config "$(PROJECT_DIR)/.golangci.yaml" ./...
+
+.PHONY: lint-fix
+lint-fix: GOLANGCI_LINT_FIX=--fix
+lint-fix: ci-lint ## Fix issues found by golangci-lint where possible.
+
 ##@ Dependencies
 
 $(BIN_DIR):
@@ -112,6 +142,10 @@ $(BIN_DIR):
 .PHONY: ginkgo
 ginkgo: $(BIN_DIR) ## Build the pinned Ginkgo test runner.
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(GINKGO) github.com/onsi/ginkgo/v2/ginkgo
+
+.PHONY: golangci-lint
+golangci-lint: $(BIN_DIR) ## Build the pinned golangci-lint tool.
+	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(GOLANGCI_LINT) github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
 .PHONY: envtest
 envtest: $(BIN_DIR) ## Build the pinned setup-envtest tool.
