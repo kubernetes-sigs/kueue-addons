@@ -1,10 +1,34 @@
 version: 2
 updates:
 
+  # Maintain dependencies for go.
+  - package-ecosystem: "gomod"
+    directories:
+      - "/"
+      - "/hack/tools"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "ok-to-test"
+      - "release-note-none"
+      - "dependencies"
+    groups:
+      kubernetes:
+        patterns:
+          - "k8s.io/*"
+    ignore:
+      # k8s.io versions follow the ones used by sigs.k8s.io/kueue.
+      # Allow patches and security updates.
+      - dependency-name: k8s.io/*
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
   # Maintain Dockerfiles
   - package-ecosystem: "docker"
     directories:
       - "/tools/debug"
+      - "/hack/images/distroless"
+      - "/hack/images/golang"
     schedule:
       interval: "weekly"
       day: "monday"

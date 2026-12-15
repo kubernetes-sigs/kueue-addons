@@ -1,0 +1,11 @@
+# Binaries and tools
+bin
+# Test output
+artifacts
+*.test
+*.out
+# Kueue CRDs rendered for the integration tests
+config/components/crd/_output
+**/.DS_Store
+.idea
+.vscode
