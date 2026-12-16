@@ -1,8 +1,4 @@
 # See the OWNERS docs at https://go.k8s.io/owners
 
 approvers:
-  - j-skiba
-  - mimowo
-  - mbobrovskyi
-  - sohankunkerkar
-  - tenzen-y
+  - kueue-addons-approvers

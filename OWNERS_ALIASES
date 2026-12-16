@@ -1,0 +1,9 @@
+# See the OWNERS docs at https://go.k8s.io/owners#owners_aliases
+
+aliases:
+  kueue-addons-approvers:
+    - j-skiba
+    - mimowo
+    - mbobrovskyi
+    - sohankunkerkar
+    - tenzen-y
