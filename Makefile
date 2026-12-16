@@ -110,7 +110,7 @@ kueue-crds: kustomize ## Render the kueue CRDs used by the integration tests.
 ##@ Verify
 
 .PHONY: verify
-verify: gomod-verify fmt-verify ci-lint ## Run all verification checks.
+verify: gomod-verify fmt-verify ci-lint shell-lint release-utils-test ## Run all verification checks.
 
 .PHONY: gomod-verify
 gomod-verify: ## Verify go.mod / go.sum are tidy and unchanged.
@@ -133,6 +133,25 @@ ci-lint: golangci-lint ## Run golangci-lint.
 .PHONY: lint-fix
 lint-fix: GOLANGCI_LINT_FIX=--fix
 lint-fix: ci-lint ## Fix issues found by golangci-lint where possible.
+
+.PHONY: shell-lint
+shell-lint: ## Run shell script linting (via shellcheck).
+	$(HACK_DIR)/testing/shellcheck/verify.sh
+
+.PHONY: release-utils-test
+release-utils-test: ## Run release utility Python unit tests.
+	@venv_dir=$$(mktemp -d); \
+	trap 'rm -r "$$venv_dir"' EXIT; \
+	python3 -m venv "$$venv_dir"; \
+	"$$venv_dir/bin/python" -m pip install \
+		--disable-pip-version-check \
+		--no-deps \
+		--only-binary=:all: \
+		--require-hashes \
+		--requirement $(HACK_DIR)/releasing/requirements.txt; \
+	PYTHONPATH=$(HACK_DIR)/releasing "$$venv_dir/bin/python" -m unittest discover \
+		-s $(HACK_DIR)/releasing \
+		-p '*_test.py'
 
 ##@ Dependencies
 

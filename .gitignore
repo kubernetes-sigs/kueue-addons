@@ -9,3 +9,6 @@ config/components/crd/_output
 **/.DS_Store
 .idea
 .vscode
+# Python cache
+__pycache__/
+*.pyc

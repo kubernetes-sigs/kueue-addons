@@ -1,6 +1,17 @@
 version: 2
 updates:
 
+  # Maintain Python dependencies and hashes for release scripts.
+  - package-ecosystem: "pip"
+    directory: "/hack/releasing"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "ok-to-test"
+      - "release-note-none"
+      - "dependencies"
+
   # Maintain dependencies for go.
   - package-ecosystem: "gomod"
     directories:
@@ -23,12 +34,31 @@ updates:
       - dependency-name: k8s.io/*
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
 
+  # Maintain GitHub Actions
+  - package-ecosystem: "github-actions"
+    directories:
+      - "/"
+      - "/.github/actions/*"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "ok-to-test"
+      - "release-note-none"
+      - "dependencies"
+    groups:
+      all:
+        update-types:
+          - "minor"
+          - "patch"
+
   # Maintain Dockerfiles
   - package-ecosystem: "docker"
     directories:
       - "/tools/debug"
       - "/hack/images/distroless"
       - "/hack/images/golang"
+      - "/hack/testing/shellcheck"
     schedule:
       interval: "weekly"
       day: "monday"
