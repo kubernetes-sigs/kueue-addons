@@ -110,7 +110,7 @@ kueue-crds: kustomize ## Render the kueue CRDs used by the integration tests.
 ##@ Verify
 
 .PHONY: verify
-verify: gomod-verify fmt-verify ci-lint shell-lint release-utils-test ## Run all verification checks.
+verify: gomod-verify fmt-verify ci-lint shell-lint retry-test release-utils-test ## Run all verification checks.
 
 .PHONY: gomod-verify
 gomod-verify: ## Verify go.mod / go.sum are tidy and unchanged.
@@ -137,6 +137,10 @@ lint-fix: ci-lint ## Fix issues found by golangci-lint where possible.
 .PHONY: shell-lint
 shell-lint: ## Run shell script linting (via shellcheck).
 	$(HACK_DIR)/testing/shellcheck/verify.sh
+
+.PHONY: retry-test
+retry-test: ## Validate retry.sh defaults and overrides without network or waiting.
+	bash $(HACK_DIR)/testing/retry_test.sh
 
 .PHONY: release-utils-test
 release-utils-test: ## Run release utility Python unit tests.
