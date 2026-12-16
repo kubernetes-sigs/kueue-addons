@@ -155,6 +155,17 @@ envtest: $(BIN_DIR) ## Build the pinned setup-envtest tool.
 kustomize: $(BIN_DIR) ## Build the pinned kustomize tool.
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(KUSTOMIZE) sigs.k8s.io/kustomize/kustomize/v5
 
+##@ Images
+
+# Build all images for all PLATFORMS without pushing them, so that a broken
+# Dockerfile fails before merge. The builds share one temporary BuildKit builder,
+# which is removed when the command finishes or a build fails.
+.PHONY: image-presubmit
+image-presubmit: ## Build all images without pushing them.
+	@builder=$$($(DOCKER_BUILDX_CMD) create --driver docker-container) || exit $$?; \
+	trap 'status=$$?; $(DOCKER_BUILDX_CMD) rm "$$builder" || status=1; exit $$status' EXIT; \
+	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build
+
 ##@ Debug
 
 # Build an image that can be used with kubectl debug.
