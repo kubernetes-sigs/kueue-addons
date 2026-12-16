@@ -37,6 +37,11 @@ TOOLS_DIR := $(PROJECT_DIR)/tools
 HACK_DIR := $(PROJECT_DIR)/hack
 HACK_TOOLS_DIR := $(HACK_DIR)/tools
 
+# Setting SHELL to bash allows bash commands to be executed by recipes.
+# Options are set to exit when a recipe line exits non-zero or a piped command fails.
+SHELL = /usr/bin/env bash -o pipefail
+.SHELLFLAGS = -ec
+
 # Base images are pinned in hack/images so that dependabot can update them.
 BASE_IMAGE ?= $(shell grep '^FROM' "$(HACK_DIR)/images/distroless/Dockerfile" | awk '{print $$2}')
 BUILDER_IMAGE ?= $(shell grep '^FROM' "$(HACK_DIR)/images/golang/Dockerfile" | awk '{print $$2}')
