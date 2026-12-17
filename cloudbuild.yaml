@@ -10,6 +10,7 @@ steps:
     args:
       - debug-image-push
       - importer-image-push
+      - kueue-populator-image-push
     env:
       - DOCKER_BUILDX_CMD=/buildx-entrypoint
       - GOTOOLCHAIN=auto

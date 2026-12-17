@@ -20,11 +20,12 @@ Learn more about the plan in [kubernetes-sigs/kueue#20918](https://github.com/ku
 | :--- | :--- |
 | [importer](tools/importer) | Imports existing Pods into Kueue, so that running workloads are accounted for when you start using Kueue. |
 | [debug](tools/debug) | A minimal image to attach to a running Kueue Pod with `kubectl debug`. |
+| [kueue-populator](extensions/kueue-populator) | Creates a LocalQueue in every namespace that matches the `namespaceSelector` of a ClusterQueue. Deploy it with its [Helm chart](charts/kueue-populator). |
 
 <details>
 <summary><strong>Coming next:</strong> extensions and integrations moving from Kueue</summary>
 
-- **Extensions:** `kueue-populator` and `kueue-priority-booster`, now in [`cmd/experimental`](https://github.com/kubernetes-sigs/kueue/tree/main/cmd/experimental) of the Kueue repository.
+- **Extensions:** `kueue-priority-booster`, now in [`cmd/experimental`](https://github.com/kubernetes-sigs/kueue/tree/main/cmd/experimental) of the Kueue repository.
 - **Integrations:** new integrations with Kueue, such as SparkConnect ([kubernetes-sigs/kueue#20440](https://github.com/kubernetes-sigs/kueue/issues/20440)), and later some of the built-in ones.
 
 </details>
@@ -33,18 +34,21 @@ Learn more about the plan in [kubernetes-sigs/kueue#20918](https://github.com/ku
 
 Each component has its own guide; start with its README from the table above.
 
+Kueue Add-ons is tested with **Kueue v0.21.1**, the version in [`go.mod`](go.mod).
+
 The images are built from `main` and pushed to the Kueue staging registry, under the same names as when they were built in the Kueue repository:
 
 ```shell
 us-central1-docker.pkg.dev/k8s-staging-images/kueue/importer:main
 us-central1-docker.pkg.dev/k8s-staging-images/kueue/debug:main
+us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-populator:main
 ```
 
 <details>
 <summary><strong>Build and test locally</strong></summary>
 
-- **Build:** `make importer-build` builds the importer binary; `make importer-image` loads its image into the local Docker.
-- **Test:** `make test` runs the unit tests and `make test-integration` the integration tests.
+- **Build:** `make importer-build` and `make kueue-populator-build` build the binaries; `make importer-image` and `make kueue-populator-image` load their images into the local Docker.
+- **Test:** `make test` runs the unit tests, `make test-integration` the integration tests and `make test-e2e` the e2e tests on kind (needs Docker).
 - **Verify:** `make verify` runs the same checks as the `pull-kueue-addons-verify-main` presubmit.
 
 Run `make help` to list all targets.
@@ -53,13 +57,14 @@ Run `make help` to list all targets.
 
 ## Testing
 
-Presubmits run unit tests, integration tests, verification and an image build on every pull request.
+Presubmits run unit, integration and e2e tests, verification and an image build on every pull request.
 The periodic jobs below run the tests on `main` every 12 hours.
 
 | Test suite | Dashboards |
 | :--- | :--- |
 | Unit | [periodic](https://testgrid.k8s.io/sig-scheduling-kueue-periodics#periodic-kueue-addons-test-unit-main) |
 | Integration | [periodic](https://testgrid.k8s.io/sig-scheduling-kueue-periodics#periodic-kueue-addons-test-integration-main) |
+| E2E | [periodic](https://testgrid.k8s.io/sig-scheduling-kueue-periodics#periodic-kueue-addons-test-e2e-main) |
 | Image push | [job history](https://prow.k8s.io/job-history/gs/kubernetes-ci-logs/logs/post-kueue-addons-push-images) |
 
 ## Community

@@ -34,6 +34,7 @@ PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
 BIN_DIR ?= $(PROJECT_DIR)/bin
 ARTIFACTS ?= $(PROJECT_DIR)/artifacts
 TOOLS_DIR := $(PROJECT_DIR)/tools
+EXTENSIONS_DIR := $(PROJECT_DIR)/extensions
 HACK_DIR := $(PROJECT_DIR)/hack
 HACK_TOOLS_DIR := $(HACK_DIR)/tools
 
@@ -59,6 +60,15 @@ GINKGO = $(BIN_DIR)/ginkgo
 ENVTEST = $(BIN_DIR)/setup-envtest
 KUSTOMIZE = $(BIN_DIR)/kustomize
 GOLANGCI_LINT = $(BIN_DIR)/golangci-lint
+KIND = $(BIN_DIR)/kind
+KUBECTL = $(BIN_DIR)/kubectl
+HELM = $(BIN_DIR)/helm
+# helm is downloaded, as in kueue; hack/tools/go.mod only pins its version.
+HELM_VERSION ?= $(shell $(GO_CMD) -C $(HACK_TOOLS_DIR) list -m -f '{{.Version}}' helm.sh/helm/v4)
+# The helm-unittest plugin is installed with helm; hack/tools/pinversion.go pins its version.
+HELM_PLUGINS_DIR = $(BIN_DIR)/helm-plugins
+HELM_UNITTEST_VERSION ?= $(shell $(GO_CMD) -C $(HACK_TOOLS_DIR) list -m -f '{{.Version}}' github.com/helm-unittest/helm-unittest)
+CONTROLLER_GEN = $(BIN_DIR)/controller-gen
 
 GO_FMT ?= gofmt
 
@@ -69,6 +79,13 @@ INTEGRATION_NPROCS ?= 4
 INTEGRATION_TARGET ?= ./test/integration/...
 # Verbosity level for apiserver logging. The logging is disabled if 0.
 INTEGRATION_API_LOG_LEVEL ?= 0
+
+# E2E tests run on a kind cluster with this node image, and install the Kueue
+# release that go.mod depends on, so that they test the Kueue the code is built with.
+E2E_KIND_VERSION ?= kindest/node:v1.37.0
+KUBECTL_VERSION ?= $(subst kindest/node:,,$(E2E_KIND_VERSION))
+E2E_KUEUE_VERSION ?= $(shell $(GO_CMD) list -m -f '{{.Version}}' sigs.k8s.io/kueue)
+E2E_ENV = ARTIFACTS=$(ARTIFACTS) E2E_KIND_VERSION=$(E2E_KIND_VERSION) E2E_KUEUE_VERSION=$(E2E_KUEUE_VERSION)
 
 # Kueue CRDs used by the integration tests, taken from the kueue Go module.
 KUEUE_MODULE_DIR = $(shell $(GO_CMD) mod download sigs.k8s.io/kueue && $(GO_CMD) list -m -f '{{.Dir}}' sigs.k8s.io/kueue)
@@ -96,7 +113,7 @@ vet: ## Run go vet against code.
 .PHONY: test
 test: ## Run unit tests.
 	mkdir -p $(ARTIFACTS)
-	$(GO_CMD) test $(shell $(GO_CMD) list ./... | grep -v /test/integration/) -coverprofile $(ARTIFACTS)/cover.out
+	$(GO_CMD) test $(shell $(GO_CMD) list ./... | grep -vE '/test/(integration|e2e)/') -coverprofile $(ARTIFACTS)/cover.out
 
 .PHONY: test-integration
 test-integration: kueue-crds envtest ginkgo ## Run integration tests.
@@ -105,6 +122,12 @@ test-integration: kueue-crds envtest ginkgo ## Run integration tests.
 	PROJECT_DIR=$(PROJECT_DIR)/ \
 	TEST_LOG_LEVEL=$(TEST_LOG_LEVEL) API_LOG_LEVEL=$(INTEGRATION_API_LOG_LEVEL) \
 	$(GINKGO) $(GINKGO_ARGS) -procs=$(INTEGRATION_NPROCS) --race --junit-report=junit.xml --output-dir=$(ARTIFACTS) -v $(INTEGRATION_TARGET)
+
+.PHONY: test-e2e
+test-e2e: kueue-populator-test-e2e ## Run all e2e tests.
+
+.PHONY: manifests
+manifests: kueue-populator-manifests ## Generate the RBAC manifests of all extensions.
 
 .PHONY: kueue-crds
 kueue-crds: kustomize ## Render the kueue CRDs used by the integration tests.
@@ -115,7 +138,7 @@ kueue-crds: kustomize ## Render the kueue CRDs used by the integration tests.
 ##@ Verify
 
 .PHONY: verify
-verify: gomod-verify fmt-verify ci-lint shell-lint retry-test release-utils-test ## Run all verification checks.
+verify: gomod-verify fmt-verify ci-lint shell-lint retry-test release-utils-test manifests-verify helm-verify helm-unit-test ## Run all verification checks.
 
 .PHONY: gomod-verify
 gomod-verify: ## Verify go.mod / go.sum are tidy and unchanged.
@@ -138,6 +161,27 @@ ci-lint: golangci-lint ## Run golangci-lint.
 .PHONY: lint-fix
 lint-fix: GOLANGCI_LINT_FIX=--fix
 lint-fix: ci-lint ## Fix issues found by golangci-lint where possible.
+
+.PHONY: manifests-verify
+manifests-verify: manifests ## Verify the generated manifests are up to date.
+	git --no-pager diff --exit-code $(EXTENSIONS_DIR)/*/config
+
+.PHONY: helm-verify
+helm-verify: helm ## Lint the Helm charts and verify they render.
+	for chart in $(PROJECT_DIR)/charts/*/; do \
+		$(HELM) dependency build "$$chart"; \
+		$(HELM) lint "$$chart"; \
+		$(HELM) template "$$chart" > /dev/null; \
+	done
+
+.PHONY: helm-unit-test
+helm-unit-test: helm-unittest-plugin ## Run the Helm chart unit tests.
+	for chart in $(PROJECT_DIR)/charts/*/; do \
+		if [ -d "$$chart/tests" ]; then \
+			$(HELM) dependency build "$$chart"; \
+			HELM_PLUGINS=$(HELM_PLUGINS_DIR) $(HELM) unittest --strict "$$chart"; \
+		fi; \
+	done
 
 .PHONY: shell-lint
 shell-lint: ## Run shell script linting (via shellcheck).
@@ -183,6 +227,57 @@ envtest: $(BIN_DIR) ## Build the pinned setup-envtest tool.
 kustomize: $(BIN_DIR) ## Build the pinned kustomize tool.
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(KUSTOMIZE) sigs.k8s.io/kustomize/kustomize/v5
 
+.PHONY: controller-gen
+controller-gen: $(BIN_DIR) ## Build the pinned controller-gen tool.
+	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(CONTROLLER_GEN) sigs.k8s.io/controller-tools/cmd/controller-gen
+
+.PHONY: helm-unittest-plugin
+helm-unittest-plugin: helm ## Install the helm-unittest plugin $(HELM_UNITTEST_VERSION) if necessary.
+	@if ! HELM_PLUGINS=$(HELM_PLUGINS_DIR) $(HELM) unittest --help >/dev/null 2>&1; then \
+		rm -rf $(HELM_PLUGINS_DIR)/helm-unittest; \
+		$(HACK_DIR)/testing/retry.sh --cleanup 'rm -rf $(HELM_PLUGINS_DIR)/helm-unittest' -- \
+			env HELM_PLUGINS=$(HELM_PLUGINS_DIR) $(HELM) plugin install https://github.com/helm-unittest/helm-unittest.git \
+			--version $(HELM_UNITTEST_VERSION) --verify=false; \
+	fi
+
+.PHONY: kind
+kind: $(BIN_DIR) ## Build the pinned kind tool.
+	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(KIND) sigs.k8s.io/kind
+
+.PHONY: kubectl
+kubectl: $(BIN_DIR) ## Download kubectl $(KUBECTL_VERSION) if necessary.
+	@if [ "$$($(KUBECTL) version --client 2>/dev/null | sed -n 's/^Client Version: //p')" = "$(KUBECTL_VERSION)" ]; then exit 0; fi; \
+	echo "Downloading kubectl $(KUBECTL_VERSION)..."; \
+	tmp_dir=$$(mktemp -d); \
+	trap 'rm -r "$$tmp_dir"' EXIT; \
+	url="https://dl.k8s.io/release/$(KUBECTL_VERSION)/bin/$$($(GO_CMD) env GOOS)/$$($(GO_CMD) env GOARCH)/kubectl"; \
+	$(HACK_DIR)/testing/retry.sh -- curl -fsSL -o "$$tmp_dir/kubectl" "$$url"; \
+	$(HACK_DIR)/testing/retry.sh -- curl -fsSL -o "$$tmp_dir/kubectl.sha256" "$$url.sha256"; \
+	if command -v sha256sum >/dev/null; then \
+		(cd "$$tmp_dir" && echo "$$(cat kubectl.sha256)  kubectl" | sha256sum --check -); \
+	else \
+		(cd "$$tmp_dir" && echo "$$(cat kubectl.sha256)  kubectl" | shasum -a 256 --check -); \
+	fi; \
+	install -m 0755 "$$tmp_dir/kubectl" "$(KUBECTL)"
+
+.PHONY: helm
+helm: $(BIN_DIR) ## Download helm $(HELM_VERSION) if necessary.
+	@if [ "$$($(HELM) version --template '{{.Version}}' 2>/dev/null)" = "$(HELM_VERSION)" ]; then exit 0; fi; \
+	echo "Downloading helm $(HELM_VERSION)..."; \
+	platform="$$($(GO_CMD) env GOOS)-$$($(GO_CMD) env GOARCH)"; \
+	tmp_dir=$$(mktemp -d); \
+	trap 'rm -r "$$tmp_dir"' EXIT; \
+	archive="helm-$(HELM_VERSION)-$$platform.tar.gz"; \
+	$(HACK_DIR)/testing/retry.sh -- curl -fsSL -o "$$tmp_dir/$$archive" "https://get.helm.sh/$$archive"; \
+	$(HACK_DIR)/testing/retry.sh -- curl -fsSL -o "$$tmp_dir/$$archive.sha256sum" "https://get.helm.sh/$$archive.sha256sum"; \
+	if command -v sha256sum >/dev/null; then \
+		(cd "$$tmp_dir" && sha256sum -c "$$archive.sha256sum"); \
+	else \
+		(cd "$$tmp_dir" && shasum -a 256 -c "$$archive.sha256sum"); \
+	fi; \
+	tar -xzf "$$tmp_dir/$$archive" -C "$$tmp_dir"; \
+	install -m 0755 "$$tmp_dir/$$platform/helm" "$(HELM)"
+
 ##@ Images
 
 # Build all images for all PLATFORMS without pushing them, so that a broken
@@ -192,7 +287,7 @@ kustomize: $(BIN_DIR) ## Build the pinned kustomize tool.
 image-presubmit: ## Build all images without pushing them.
 	@builder=$$($(DOCKER_BUILDX_CMD) create --driver docker-container) || exit $$?; \
 	trap 'status=$$?; $(DOCKER_BUILDX_CMD) rm "$$builder" || status=1; exit $$status' EXIT; \
-	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build
+	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build
 
 ##@ Debug
 
@@ -241,3 +336,46 @@ importer-image-push: importer-image-build ## Build and push the importer image t
 importer-image: PLATFORMS=$(HOST_IMAGE_PLATFORM)
 importer-image: PUSH=--load
 importer-image: importer-image-build ## Build the importer image and load it into the local docker.
+
+##@ kueue-populator
+
+.PHONY: kueue-populator-manifests
+kueue-populator-manifests: controller-gen ## Generate the kueue-populator RBAC from its kubebuilder markers.
+	$(CONTROLLER_GEN) rbac:roleName=kueue-populator-role output:rbac:artifacts:config=$(EXTENSIONS_DIR)/kueue-populator/config/rbac \
+		paths="./extensions/kueue-populator/pkg/controller/..."
+
+.PHONY: kueue-populator-build
+kueue-populator-build: ## Build the kueue-populator binary.
+	$(GO_BUILD_ENV) $(GO_CMD) build -ldflags="$(LD_FLAGS)" -o $(BIN_DIR)/kueue-populator ./extensions/kueue-populator
+
+.PHONY: kueue-populator-image-build
+kueue-populator-image-build: ## Build the kueue-populator image.
+	$(IMAGE_BUILD_CMD) \
+		-t $(IMAGE_REGISTRY)/kueue-populator:$(GIT_TAG) \
+		-t $(IMAGE_REGISTRY)/kueue-populator:$(RELEASE_BRANCH) \
+		--platform=$(PLATFORMS) \
+		--build-arg BASE_IMAGE=$(BASE_IMAGE) \
+		--build-arg BUILDER_IMAGE=$(BUILDER_IMAGE) \
+		--build-arg CGO_ENABLED=$(CGO_ENABLED) \
+		$(PUSH) \
+		$(IMAGE_BUILD_EXTRA_OPTS) \
+		-f $(EXTENSIONS_DIR)/kueue-populator/Dockerfile $(PROJECT_DIR)
+
+.PHONY: kueue-populator-image-push
+kueue-populator-image-push: PUSH=--push
+kueue-populator-image-push: kueue-populator-image-build ## Build and push the kueue-populator image to the registry.
+
+# Build a local $(IMAGE_REGISTRY)/kueue-populator image for the host platform.
+.PHONY: kueue-populator-image
+kueue-populator-image: PLATFORMS=$(HOST_IMAGE_PLATFORM)
+kueue-populator-image: PUSH=--load
+kueue-populator-image: kueue-populator-image-build ## Build the kueue-populator image and load it into the local docker.
+
+.PHONY: kueue-populator-test-e2e
+kueue-populator-test-e2e: kueue-populator-image ginkgo kind kubectl kustomize helm ## Run the kueue-populator Helm lifecycle check and e2e tests on kind.
+	$(E2E_ENV) KUEUE_POPULATOR_IMAGE=$(IMAGE_REGISTRY)/kueue-populator:$(GIT_TAG) \
+		$(HACK_DIR)/testing/verify-helm-lifecycle-kueue-populator.sh
+	$(E2E_ENV) KIND_CLUSTER_NAME=kueue-populator-e2e E2E_TARGET_FOLDER=kueue-populator \
+		E2E_DEPLOY_DIR=$(EXTENSIONS_DIR)/kueue-populator/config E2E_IMAGE=$(IMAGE_REGISTRY)/kueue-populator:$(GIT_TAG) \
+		$(HACK_DIR)/testing/e2e-test.sh
+

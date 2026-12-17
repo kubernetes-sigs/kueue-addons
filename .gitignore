@@ -12,3 +12,6 @@ config/components/crd/_output
 # Python cache
 __pycache__/
 *.pyc
+# Helm chart dependencies, fetched by helm dependency build
+charts/*/charts
+charts/*/Chart.lock

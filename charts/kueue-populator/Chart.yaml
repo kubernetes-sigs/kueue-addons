@@ -1,0 +1,13 @@
+apiVersion: v2
+name: kueue-populator
+description: A Helm chart for Kueue Populator setup including Kueue, LocalQueue Creator, and default resources.
+type: application
+# The kueue-addons version.
+version: 0.0.1
+appVersion: "v0.0.1"
+dependencies:
+  # The Kueue version that kueue-addons is tested with (sigs.k8s.io/kueue in go.mod).
+  - name: kueue
+    version: "~0.21.1"
+    repository: "oci://registry.k8s.io/kueue/charts"
+    condition: kueue.enabled
