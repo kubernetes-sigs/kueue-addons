@@ -17,6 +17,9 @@ GO_BUILD_ENV ?=
 
 GIT_TAG ?= $(shell git describe --tags --dirty --always)
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
+# The latest release on this branch, and the branch, which tags its staging
+# images. make prepare-release updates both.
+RELEASE_VERSION ?= v0.0.1
 RELEASE_BRANCH ?= main
 
 PLATFORMS ?= linux/amd64,linux/arm64,linux/s390x,linux/ppc64le
@@ -36,6 +39,7 @@ REGISTRY_RETRIABLE_ERRORS := context deadline exceeded|unexpected status from HE
 PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
 BIN_DIR ?= $(PROJECT_DIR)/bin
 ARTIFACTS ?= $(PROJECT_DIR)/artifacts
+RELEASE_ARTIFACTS ?= $(PROJECT_DIR)/release-artifacts
 TOOLS_DIR := $(PROJECT_DIR)/tools
 EXTENSIONS_DIR := $(PROJECT_DIR)/extensions
 HACK_DIR := $(PROJECT_DIR)/hack
@@ -166,7 +170,7 @@ kueue-crds: kustomize ## Render the kueue CRDs used by the integration tests.
 ##@ Verify
 
 .PHONY: verify
-verify: gomod-verify fmt-verify ci-lint shell-lint retry-test release-utils-test manifests-verify kueue-version-verify helm-verify helm-unit-test ## Run all verification checks.
+verify: gomod-verify fmt-verify ci-lint shell-lint retry-test release-utils-test manifests-verify kueue-version-verify helm-verify helm-unit-test verify-artifacts ## Run all verification checks.
 
 .PHONY: gomod-verify
 gomod-verify: ## Verify go.mod / go.sum are tidy and unchanged.
@@ -356,6 +360,52 @@ helm-chart-package: helm yq ## Package the Helm charts as versioned archives in 
 .PHONY: helm-chart-push
 helm-chart-push: HELM_CHART_PUSH=true
 helm-chart-push: helm-chart-package ## Package the Helm charts and push them to HELM_CHART_REPO.
+
+.PHONY: release-artifacts
+release-artifacts: kustomize ## Generate the files to attach to a GitHub release in RELEASE_ARTIFACTS.
+	rm -rf "$(RELEASE_ARTIFACTS)"
+	mkdir -p "$(RELEASE_ARTIFACTS)"
+	$(MAKE) helm-chart-package DEST_CHART_DIR="$(RELEASE_ARTIFACTS)"
+	@tmp_dir=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp_dir"' EXIT; \
+	for config in $(EXTENSIONS_DIR)/*/config; do \
+		name=$$(basename "$$(dirname "$$config")"); \
+		cp -R "$$config" "$$tmp_dir/$$name" || exit $$?; \
+		(cd "$$tmp_dir/$$name" && $(KUSTOMIZE) edit set image controller=$(IMAGE_REGISTRY)/$$name:$(GIT_TAG)) || exit $$?; \
+		$(KUSTOMIZE) build "$$tmp_dir/$$name" > "$(RELEASE_ARTIFACTS)/$$name.yaml" || exit $$?; \
+		echo "Wrote $(RELEASE_ARTIFACTS)/$$name.yaml"; \
+	done
+
+# As verify-artifacts in Kueue: build the release files in ARTIFACTS on every
+# pull request, without publishing them. main has no release tags, so use a
+# fixed GIT_TAG.
+.PHONY: verify-artifacts
+verify-artifacts: ## Build the release files in ARTIFACTS, as for a release, without publishing them.
+	$(MAKE) release-artifacts GIT_TAG=v0.0.0 RELEASE_ARTIFACTS="$(ARTIFACTS)"
+
+# hack/releasing/prepare_pull.sh runs this in the pull requests that prepare a
+# release, with RELEASE_BRANCH=release-X.Y for the release branch and
+# RELEASE_BRANCH=main for main. The staging images of a branch are tagged with
+# its name.
+.PHONY: prepare-release
+prepare-release: yq ## Set the versions to RELEASE_VERSION (vX.Y.Z) and the staging image tags to RELEASE_BRANCH.
+	@if ! echo '$(RELEASE_VERSION)' | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$'; then \
+		echo "Set RELEASE_VERSION to a release version like v0.1.0; got \"$(RELEASE_VERSION)\"." >&2; \
+		exit 1; \
+	fi
+	@if ! echo '$(RELEASE_BRANCH)' | grep -qE '^(main|release-[0-9]+\.[0-9]+)$$'; then \
+		echo "Set RELEASE_BRANCH to main or release-X.Y; got \"$(RELEASE_BRANCH)\"." >&2; \
+		exit 1; \
+	fi
+	perl -pi -e 's/^RELEASE_VERSION \?= .*/RELEASE_VERSION ?= $(RELEASE_VERSION)/; s/^RELEASE_BRANCH \?= .*/RELEASE_BRANCH ?= $(RELEASE_BRANCH)/' \
+		$(PROJECT_DIR)/Makefile
+	for chart in $(PROJECT_DIR)/charts/*/; do \
+		$(YQ) e '.version = "$(RELEASE_VERSION:v%=%)" | .appVersion = "$(RELEASE_VERSION)"' -i "$$chart/Chart.yaml"; \
+		$(YQ) e 'with(.[] | select(tag == "!!map" and has("image")); .image.tag = "$(RELEASE_BRANCH)")' -i "$$chart/values.yaml"; \
+	done
+	perl -pi -e 's/^(\s*newTag:) .*/$$1 $(RELEASE_BRANCH)/' $(EXTENSIONS_DIR)/*/config/kustomization.yaml
+	perl -pi -e 's/--version [0-9]+\.[0-9]+\.[0-9]+/--version $(RELEASE_VERSION:v%=%)/g' \
+		$(PROJECT_DIR)/charts/*/README.md $(EXTENSIONS_DIR)/*/README.md
 
 ##@ Debug
 
