@@ -1,4 +1,31 @@
 # See the OWNERS docs at https://go.k8s.io/owners
 
-approvers:
-  - kueue-addons-approvers
+filters:
+  # Catch-all (required when using filters)
+  ".*":
+    approvers:
+      - kueue-addons-approvers
+
+  "^Makefile$":
+    approvers:
+      - release-team
+
+  # Any directory depth: README.md
+  "README\\.md$":
+    approvers:
+      - release-team
+
+  # Any directory depth: Chart.yaml
+  "Chart\\.yaml$":
+    approvers:
+      - release-team
+
+  # Any directory depth: values.yaml
+  "values\\.yaml$":
+    approvers:
+      - release-team
+
+  # Any directory depth: kustomization.yaml
+  "kustomization\\.yaml$":
+    approvers:
+      - release-team

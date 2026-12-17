@@ -54,6 +54,7 @@ jobs:
         with:
           actor: ${{ github.actor }}
           aliases: |
+            release-team
             kueue-addons-approvers
 
       - name: Set up Python
