@@ -67,6 +67,7 @@ HELM = $(BIN_DIR)/helm
 HELM_VERSION ?= $(shell $(GO_CMD) -C $(HACK_TOOLS_DIR) list -m -f '{{.Version}}' helm.sh/helm/v4)
 # The helm-unittest plugin is installed with helm; hack/tools/pinversion.go pins its version.
 HELM_PLUGINS_DIR = $(BIN_DIR)/helm-plugins
+HELM_TEST_DIR = $(PROJECT_DIR)/test/helm
 HELM_UNITTEST_VERSION ?= $(shell $(GO_CMD) -C $(HACK_TOOLS_DIR) list -m -f '{{.Version}}' github.com/helm-unittest/helm-unittest)
 CONTROLLER_GEN = $(BIN_DIR)/controller-gen
 
@@ -144,7 +145,8 @@ verify: gomod-verify fmt-verify ci-lint shell-lint retry-test release-utils-test
 gomod-verify: ## Verify go.mod / go.sum are tidy and unchanged.
 	$(GO_CMD) mod tidy
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) mod tidy
-	git --no-pager diff --exit-code go.mod go.sum $(HACK_TOOLS_DIR)/go.mod $(HACK_TOOLS_DIR)/go.sum
+	$(GO_CMD) -C $(HELM_TEST_DIR) mod tidy
+	git --no-pager diff --exit-code go.mod go.sum $(HACK_TOOLS_DIR)/go.mod $(HACK_TOOLS_DIR)/go.sum $(HELM_TEST_DIR)/go.mod $(HELM_TEST_DIR)/go.sum
 
 .PHONY: fmt-verify
 fmt-verify: ## Verify Go code formatting (no changes allowed).
@@ -157,6 +159,7 @@ fmt-verify: ## Verify Go code formatting (no changes allowed).
 .PHONY: ci-lint
 ci-lint: golangci-lint ## Run golangci-lint.
 	$(GOLANGCI_LINT) run -v $(GOLANGCI_LINT_FIX) --timeout 15m0s --config "$(PROJECT_DIR)/.golangci.yaml" ./...
+	cd $(HELM_TEST_DIR) && $(GOLANGCI_LINT) run -v $(GOLANGCI_LINT_FIX) --timeout 15m0s --config "$(PROJECT_DIR)/.golangci.yaml" ./...
 
 .PHONY: lint-fix
 lint-fix: GOLANGCI_LINT_FIX=--fix
@@ -164,7 +167,12 @@ lint-fix: ci-lint ## Fix issues found by golangci-lint where possible.
 
 .PHONY: manifests-verify
 manifests-verify: manifests ## Verify the generated manifests are up to date.
-	git --no-pager diff --exit-code $(EXTENSIONS_DIR)/*/config
+	@if [ -n "$$(git status --porcelain -- $(EXTENSIONS_DIR)/*/config)" ]; then \
+		git status --short -- $(EXTENSIONS_DIR)/*/config; \
+		git --no-pager diff $(EXTENSIONS_DIR)/*/config; \
+		echo "The generated manifests are out of date; run make manifests." >&2; \
+		exit 1; \
+	fi
 
 .PHONY: helm-verify
 helm-verify: helm ## Lint the Helm charts and verify they render.
@@ -175,13 +183,14 @@ helm-verify: helm ## Lint the Helm charts and verify they render.
 	done
 
 .PHONY: helm-unit-test
-helm-unit-test: helm-unittest-plugin ## Run the Helm chart unit tests.
+helm-unit-test: helm-unittest-plugin ## Run the Helm chart unit and upgrade tests.
 	for chart in $(PROJECT_DIR)/charts/*/; do \
+		$(HELM) dependency build "$$chart"; \
 		if [ -d "$$chart/tests" ]; then \
-			$(HELM) dependency build "$$chart"; \
 			HELM_PLUGINS=$(HELM_PLUGINS_DIR) $(HELM) unittest --strict "$$chart"; \
 		fi; \
 	done
+	cd $(HELM_TEST_DIR) && $(GO_CMD) test -count=1 ./...
 
 .PHONY: shell-lint
 shell-lint: ## Run shell script linting (via shellcheck).
@@ -232,10 +241,12 @@ controller-gen: $(BIN_DIR) ## Build the pinned controller-gen tool.
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(CONTROLLER_GEN) sigs.k8s.io/controller-tools/cmd/controller-gen
 
 .PHONY: helm-unittest-plugin
-helm-unittest-plugin: helm ## Install the helm-unittest plugin $(HELM_UNITTEST_VERSION) if necessary.
-	@if ! HELM_PLUGINS=$(HELM_PLUGINS_DIR) $(HELM) unittest --help >/dev/null 2>&1; then \
-		rm -rf $(HELM_PLUGINS_DIR)/helm-unittest; \
-		$(HACK_DIR)/testing/retry.sh --cleanup 'rm -rf $(HELM_PLUGINS_DIR)/helm-unittest' -- \
+helm-unittest-plugin: helm ## Install the pinned helm-unittest plugin if necessary.
+	@# Helm registers the plugin before running its install hook, so plugin list can include an unusable plugin.
+	@if [ "$$(HELM_PLUGINS=$(HELM_PLUGINS_DIR) $(HELM) plugin list 2>/dev/null | awk '$$1 == "unittest" {print $$2}')" != "$(HELM_UNITTEST_VERSION:v%=%)" ] || \
+		! HELM_PLUGINS=$(HELM_PLUGINS_DIR) $(HELM) unittest --help >/dev/null 2>&1; then \
+		rm -rf $(HELM_PLUGINS_DIR)/helm-unittest*; \
+		$(HACK_DIR)/testing/retry.sh --cleanup 'rm -rf $(HELM_PLUGINS_DIR)/helm-unittest*' -- \
 			env HELM_PLUGINS=$(HELM_PLUGINS_DIR) $(HELM) plugin install https://github.com/helm-unittest/helm-unittest.git \
 			--version $(HELM_UNITTEST_VERSION) --verify=false; \
 	fi
@@ -245,7 +256,7 @@ kind: $(BIN_DIR) ## Build the pinned kind tool.
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(KIND) sigs.k8s.io/kind
 
 .PHONY: kubectl
-kubectl: $(BIN_DIR) ## Download kubectl $(KUBECTL_VERSION) if necessary.
+kubectl: $(BIN_DIR) ## Download the pinned kubectl if necessary.
 	@if [ "$$($(KUBECTL) version --client 2>/dev/null | sed -n 's/^Client Version: //p')" = "$(KUBECTL_VERSION)" ]; then exit 0; fi; \
 	echo "Downloading kubectl $(KUBECTL_VERSION)..."; \
 	tmp_dir=$$(mktemp -d); \
@@ -261,7 +272,7 @@ kubectl: $(BIN_DIR) ## Download kubectl $(KUBECTL_VERSION) if necessary.
 	install -m 0755 "$$tmp_dir/kubectl" "$(KUBECTL)"
 
 .PHONY: helm
-helm: $(BIN_DIR) ## Download helm $(HELM_VERSION) if necessary.
+helm: $(BIN_DIR) ## Download the pinned helm if necessary.
 	@if [ "$$($(HELM) version --template '{{.Version}}' 2>/dev/null)" = "$(HELM_VERSION)" ]; then exit 0; fi; \
 	echo "Downloading helm $(HELM_VERSION)..."; \
 	platform="$$($(GO_CMD) env GOOS)-$$($(GO_CMD) env GOARCH)"; \
