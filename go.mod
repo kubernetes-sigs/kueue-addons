@@ -8,12 +8,15 @@ require (
 	github.com/google/go-cmp v0.7.0
 	github.com/onsi/ginkgo/v2 v2.37.0
 	github.com/onsi/gomega v1.45.0
+	github.com/prometheus/client_golang v1.25.0
 	github.com/quasilyte/go-ruleguard/dsl v0.3.23
 	github.com/spf13/cobra v1.10.2
 	go.uber.org/zap v1.28.0
 	k8s.io/api v0.37.4
 	k8s.io/apimachinery v0.37.4
+	k8s.io/apiserver v0.37.4
 	k8s.io/client-go v0.37.4
+	k8s.io/component-base v0.37.4
 	k8s.io/component-helpers v0.37.4
 	k8s.io/klog/v2 v2.140.0
 	k8s.io/utils v0.0.0-20260707023825-cf1189d6abe3
@@ -77,7 +80,6 @@ require (
 	github.com/pandatix/go-abnf v0.5.5 // indirect
 	github.com/pmezard/go-difflib v1.0.1-0.20181226105442-5d4384ee4fb2 // indirect
 	github.com/project-codeflare/appwrapper v1.2.3 // indirect
-	github.com/prometheus/client_golang v1.25.0 // indirect
 	github.com/prometheus/client_model v0.6.3 // indirect
 	github.com/prometheus/common v0.74.0 // indirect
 	github.com/prometheus/procfs v0.22.0 // indirect
@@ -121,11 +123,9 @@ require (
 	gopkg.in/evanphx/json-patch.v4 v4.13.0 // indirect
 	gopkg.in/inf.v0 v0.9.1 // indirect
 	k8s.io/apiextensions-apiserver v0.37.4 // indirect
-	k8s.io/apiserver v0.37.4 // indirect
 	k8s.io/autoscaler/cluster-autoscaler/apis v0.0.0-20260811123120-5e07dd519b9e // indirect
 	k8s.io/cloud-provider v0.37.0 // indirect
 	k8s.io/code-generator v0.37.4 // indirect
-	k8s.io/component-base v0.37.4 // indirect
 	k8s.io/controller-manager v0.37.0 // indirect
 	k8s.io/csi-translation-lib v0.32.5 // indirect
 	k8s.io/dynamic-resource-allocation v0.37.4 // indirect
@@ -134,6 +134,7 @@ require (
 	k8s.io/kube-scheduler v0.37.4 // indirect
 	k8s.io/kubelet v0.37.4 // indirect
 	k8s.io/kubernetes v1.37.4 // indirect
+	k8s.io/streaming v0.37.4 // indirect
 	sigs.k8s.io/apiserver-network-proxy/konnectivity-client v0.36.0 // indirect
 	sigs.k8s.io/cluster-inventory-api v0.2.0 // indirect
 	sigs.k8s.io/jobset v0.13.1 // indirect

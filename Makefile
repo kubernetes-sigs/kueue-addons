@@ -116,6 +116,11 @@ test: ## Run unit tests.
 	mkdir -p $(ARTIFACTS)
 	$(GO_CMD) test $(shell $(GO_CMD) list ./... | grep -vE '/test/(integration|e2e)/') -coverprofile $(ARTIFACTS)/cover.out
 
+.PHONY: test-e2e-flink
+test-e2e-flink: ginkgo ## Run FlinkDeployment e2e tests against the active kubeconfig cluster.
+	mkdir -p $(ARTIFACTS)
+	$(GINKGO) $(GINKGO_ARGS) --junit-report=junit-e2e-flink.xml --output-dir=$(ARTIFACTS) -v ./test/e2e/flink/...
+
 .PHONY: test-integration
 test-integration: kueue-crds envtest ginkgo ## Run integration tests.
 	mkdir -p $(ARTIFACTS)
@@ -298,7 +303,7 @@ helm: $(BIN_DIR) ## Download the pinned helm if necessary.
 image-presubmit: ## Build all images without pushing them.
 	@builder=$$($(DOCKER_BUILDX_CMD) create --driver docker-container) || exit $$?; \
 	trap 'status=$$?; $(DOCKER_BUILDX_CMD) rm "$$builder" || status=1; exit $$status' EXIT; \
-	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build
+	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build flink-image-build
 
 ##@ Debug
 
@@ -390,3 +395,33 @@ kueue-populator-test-e2e: kueue-populator-image ginkgo kind kubectl kustomize he
 		E2E_DEPLOY_DIR=$(EXTENSIONS_DIR)/kueue-populator/config E2E_IMAGE=$(IMAGE_REGISTRY)/kueue-populator:$(GIT_TAG) \
 		$(HACK_DIR)/testing/e2e-test.sh
 
+##@ Flink Integration
+
+INTEGRATIONS_DIR := $(PROJECT_DIR)/integrations
+
+.PHONY: flink-build
+flink-build: ## Build the Flink integration manager binary.
+	$(GO_BUILD_ENV) $(GO_CMD) build -ldflags="$(LD_FLAGS)" -o $(BIN_DIR)/flink-integration ./integrations/flink
+
+.PHONY: flink-image-build
+flink-image-build: ## Build the Flink integration image.
+	$(IMAGE_BUILD_CMD) \
+		-t $(IMAGE_REGISTRY)/flink-integration:$(GIT_TAG) \
+		-t $(IMAGE_REGISTRY)/flink-integration:$(RELEASE_BRANCH) \
+		--platform=$(PLATFORMS) \
+		--build-arg BASE_IMAGE=$(BASE_IMAGE) \
+		--build-arg BUILDER_IMAGE=$(BUILDER_IMAGE) \
+		--build-arg CGO_ENABLED=$(CGO_ENABLED) \
+		$(PUSH) \
+		$(IMAGE_BUILD_EXTRA_OPTS) \
+		-f $(INTEGRATIONS_DIR)/flink/Dockerfile $(PROJECT_DIR)
+
+.PHONY: flink-image-push
+flink-image-push: PUSH=--push
+flink-image-push: flink-image-build ## Build and push the Flink integration image to the registry.
+
+# Build a local $(IMAGE_REGISTRY)/flink-integration image for the host platform.
+.PHONY: flink-image
+flink-image: PLATFORMS=$(HOST_IMAGE_PLATFORM)
+flink-image: PUSH=--load
+flink-image: flink-image-build ## Build the Flink integration image and load it into the local docker.

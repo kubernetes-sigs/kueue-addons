@@ -1,0 +1,51 @@
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: kueue-flink-mutating-webhook-configuration
+webhooks:
+  - admissionReviewVersions:
+      - v1
+    clientConfig:
+      service:
+        name: kueue-flink-webhook-service
+        namespace: kueue-system
+        path: /mutate-flink-apache-org-v1beta1-flinkdeployment
+    failurePolicy: Fail
+    name: mflinkdeployment.kb.io
+    rules:
+      - apiGroups:
+          - flink.apache.org
+        apiVersions:
+          - v1beta1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - flinkdeployments
+    sideEffects: None
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  name: kueue-flink-validating-webhook-configuration
+webhooks:
+  - admissionReviewVersions:
+      - v1
+    clientConfig:
+      service:
+        name: kueue-flink-webhook-service
+        namespace: kueue-system
+        path: /validate-flink-apache-org-v1beta1-flinkdeployment
+    failurePolicy: Fail
+    name: vflinkdeployment.kb.io
+    rules:
+      - apiGroups:
+          - flink.apache.org
+        apiVersions:
+          - v1beta1
+        operations:
+          - CREATE
+          - UPDATE
+        resources:
+          - flinkdeployments
+    sideEffects: None
