@@ -70,5 +70,13 @@ func TestImageTagsAcrossUpgrades(t *testing.T) {
 				populatorManager: "us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-populator:custom",
 			},
 		},
+		"Populator preserves a zero image tag": {
+			steps: []step{
+				install(oldPackagedPopulatorChart, `kueuePopulator: {image: {tag: 0}}`),
+			},
+			images: map[string]string{
+				populatorManager: "us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-populator:0",
+			},
+		},
 	})
 }
