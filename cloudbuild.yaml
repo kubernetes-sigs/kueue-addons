@@ -11,6 +11,7 @@ steps:
       - debug-image-push
       - importer-image-push
       - kueue-populator-image-push
+      - kueue-priority-booster-image-push
     env:
       - DOCKER_BUILDX_CMD=/buildx-entrypoint
       - GOTOOLCHAIN=auto

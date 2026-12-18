@@ -1,0 +1,31 @@
+# Plan for yaml-processor (sigs.k8s.io/kueue/hack/tools/yaml-processor), which
+# `make kueue-priority-booster-update-helm` runs from the repository root to
+# generate the RBAC templates of the kueue-priority-booster Helm chart from its
+# manifests. The paths are relative to the repository root, as in
+# hack/processing-plan.yaml in kubernetes-sigs/kueue. Adapted from
+# cmd/experimental/kueue-priority-booster/hack/processing-plan.yaml there.
+globalOptions:
+  boilerplatePath: ./hack/boilerplate.go.txt
+files:
+  - path: ./extensions/kueue-priority-booster/config/rbac/*.yaml
+    outputDir: ./charts/kueue-priority-booster/templates
+    removeComments: true
+    excludes:
+      - kustomization.yaml
+    continueOnError: true
+    operations:
+      - type: APPEND
+        key: .metadata.name
+        value: '"{{ .Release.Name }}-"'
+      - type: UPDATE
+        key: .metadata.namespace
+        value: '"{{ .Release.Namespace }}"'
+      - type: APPEND
+        key: .roleRef.name
+        value: '"{{ .Release.Name }}-"'
+      - type: APPEND
+        key: .subjects.[].name
+        value: '"{{ .Release.Name }}-"'
+      - type: UPDATE
+        key: .subjects.[].namespace
+        value: '"{{ .Release.Namespace }}"'
