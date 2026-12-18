@@ -85,7 +85,10 @@ INTEGRATION_API_LOG_LEVEL ?= 0
 # release that go.mod depends on, so that they test the Kueue the code is built with.
 E2E_KIND_VERSION ?= kindest/node:v1.37.0
 KUBECTL_VERSION ?= $(subst kindest/node:,,$(E2E_KIND_VERSION))
-E2E_KUEUE_VERSION ?= $(shell $(GO_CMD) list -m -f '{{.Version}}' sigs.k8s.io/kueue)
+# The Kueue version that kueue-addons is built and tested with. make
+# sync-kueue-version copies it to the charts and the README.
+KUEUE_VERSION ?= $(shell $(GO_CMD) list -m -f '{{.Version}}' sigs.k8s.io/kueue)
+E2E_KUEUE_VERSION ?= $(KUEUE_VERSION)
 E2E_ENV = ARTIFACTS=$(ARTIFACTS) E2E_KIND_VERSION=$(E2E_KIND_VERSION) E2E_KUEUE_VERSION=$(E2E_KUEUE_VERSION)
 
 # Kueue CRDs used by the integration tests, taken from the kueue Go module.
@@ -130,6 +133,19 @@ test-e2e: kueue-populator-test-e2e ## Run all e2e tests.
 .PHONY: manifests
 manifests: kueue-populator-manifests ## Generate the RBAC manifests of all extensions.
 
+# Run when sigs.k8s.io/kueue changes in go.mod; the Dependabot Version Sync
+# workflow runs it on the dependabot pull requests.
+.PHONY: sync-kueue-version
+sync-kueue-version: ## Set the Kueue version of the chart dependencies and the README to KUEUE_VERSION.
+	@if ! echo '$(KUEUE_VERSION)' | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$'; then \
+		echo "KUEUE_VERSION must be a Kueue release like v0.21.1; got \"$(KUEUE_VERSION)\"." >&2; \
+		exit 1; \
+	fi
+	@for chart in $(PROJECT_DIR)/charts/*/Chart.yaml; do \
+		perl -0pi -e 's/(\n\s*- name: kueue\n\s+version: )"[^"\n]*"/$${1}"~$(KUEUE_VERSION:v%=%)"/ or die "$$ARGV: no version of the kueue dependency found\n"' $$chart || exit 1; \
+	done
+	@perl -0pi -e 's/tested with \*\*Kueue v[0-9]+\.[0-9]+\.[0-9]+\*\*/tested with **Kueue $(KUEUE_VERSION)**/ or die "$$ARGV: no tested Kueue version found\n"' $(PROJECT_DIR)/README.md
+
 .PHONY: kueue-crds
 kueue-crds: kustomize ## Render the kueue CRDs used by the integration tests.
 	@mkdir -p $(CRD_OUTPUT_DIR)
@@ -139,7 +155,7 @@ kueue-crds: kustomize ## Render the kueue CRDs used by the integration tests.
 ##@ Verify
 
 .PHONY: verify
-verify: gomod-verify fmt-verify ci-lint shell-lint retry-test release-utils-test manifests-verify helm-verify helm-unit-test ## Run all verification checks.
+verify: gomod-verify fmt-verify ci-lint shell-lint retry-test release-utils-test manifests-verify kueue-version-verify helm-verify helm-unit-test ## Run all verification checks.
 
 .PHONY: gomod-verify
 gomod-verify: ## Verify go.mod / go.sum are tidy and unchanged.
@@ -171,6 +187,14 @@ manifests-verify: manifests ## Verify the generated manifests are up to date.
 		git status --short -- $(EXTENSIONS_DIR)/*/config; \
 		git --no-pager diff $(EXTENSIONS_DIR)/*/config; \
 		echo "The generated manifests are out of date; run make manifests." >&2; \
+		exit 1; \
+	fi
+
+.PHONY: kueue-version-verify
+kueue-version-verify: sync-kueue-version ## Verify the charts and the README use the Kueue version in go.mod.
+	@if [ -n "$$(git status --porcelain -- $(PROJECT_DIR)/charts/*/Chart.yaml $(PROJECT_DIR)/README.md)" ]; then \
+		git --no-pager diff $(PROJECT_DIR)/charts/*/Chart.yaml $(PROJECT_DIR)/README.md; \
+		echo "The Kueue version differs from go.mod; run make sync-kueue-version." >&2; \
 		exit 1; \
 	fi
 
