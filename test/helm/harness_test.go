@@ -43,7 +43,8 @@ import (
 )
 
 const (
-	// releaseName is the release name that the chart READMEs install with.
+	// releaseName is the release name that the Populator chart README installs
+	// with. Cases for other charts set upgradeCase.release.
 	releaseName = "kueue-populator"
 	namespace   = "kueue-system"
 	absent      = "<absent>"
@@ -54,7 +55,10 @@ const (
 	populatorConfigMap = "kueue-populator-kueue-populator-config"
 )
 
-var populatorDir = filepath.Join("..", "..", "charts", "kueue-populator")
+var (
+	populatorDir       = filepath.Join("..", "..", "charts", "kueue-populator")
+	priorityBoosterDir = filepath.Join("..", "..", "charts", "kueue-priority-booster")
+)
 
 // A chartBuilder returns a fresh chart for each step, because upgrades with
 // reuse flags replace a chart's values in place.
@@ -64,12 +68,24 @@ type chartBuilder func(t *testing.T) *chart.Chart
 // `helm dependency build` downloaded into its charts directory.
 func populatorChart(t *testing.T) *chart.Chart {
 	t.Helper()
-	c, err := loader.Load(populatorDir)
+	return loadChart(t, populatorDir)
+}
+
+// priorityBoosterChart loads the Priority Booster chart with the Kueue chart
+// that `helm dependency build` downloaded into its charts directory.
+func priorityBoosterChart(t *testing.T) *chart.Chart {
+	t.Helper()
+	return loadChart(t, priorityBoosterDir)
+}
+
+func loadChart(t *testing.T, dir string) *chart.Chart {
+	t.Helper()
+	c, err := loader.Load(dir)
 	if err != nil {
-		t.Fatalf("Loading the Populator chart: %v", err)
+		t.Fatalf("Loading the chart in %s: %v", dir, err)
 	}
 	if len(c.Dependencies()) == 0 {
-		t.Fatalf("The Populator chart has no Kueue dependency; run make helm-unit-test, or helm dependency build %s", populatorDir)
+		t.Fatalf("The chart in %s has no Kueue dependency; run make helm-unit-test, or helm dependency build %s", dir, dir)
 	}
 	return c
 }
@@ -156,9 +172,10 @@ func resetThenReuseValues(c chartBuilder, values string) step {
 
 // upgradeCase runs its steps against one release and checks dotted paths in
 // the rendered Kueue and Populator manager configurations and container
-// images of the last release. With noKueueConfig, the Kueue manager ConfigMap
-// must not be rendered.
+// images of the last release. The release is named release, or releaseName.
+// With noKueueConfig, the Kueue manager ConfigMap must not be rendered.
 type upgradeCase struct {
+	release           string
 	steps             []step
 	config, populator map[string]string
 	images            map[string]string
@@ -181,10 +198,14 @@ func runCase(t *testing.T, tc upgradeCase) {
 	cfg.KubeClient = &kubefake.FailingKubeClient{Out: io.Discard}
 	cfg.Capabilities = common.DefaultCapabilities
 
+	name := tc.release
+	if name == "" {
+		name = releaseName
+	}
 	var rel *release.Release
 	for _, s := range tc.steps {
 		var err error
-		rel, err = run(t, cfg, s)
+		rel, err = run(t, cfg, name, s)
 		if err != nil {
 			t.Fatalf("Running %v with values %q: %v", s.command, s.values, err)
 		}
@@ -198,7 +219,7 @@ func runCase(t *testing.T, tc upgradeCase) {
 	check(t, "container images", tc.images, containerImages(t, rel.Manifest))
 }
 
-func run(t *testing.T, cfg *action.Configuration, s step) (*release.Release, error) {
+func run(t *testing.T, cfg *action.Configuration, name string, s step) (*release.Release, error) {
 	t.Helper()
 	values, err := common.ReadValues([]byte(s.values))
 	if err != nil {
@@ -207,7 +228,7 @@ func run(t *testing.T, cfg *action.Configuration, s step) (*release.Release, err
 	var r any
 	if s.command == installCommand {
 		i := action.NewInstall(cfg)
-		i.ReleaseName = releaseName
+		i.ReleaseName = name
 		i.Namespace = namespace
 		r, err = i.Run(s.chart(t), values)
 	} else {
@@ -215,7 +236,7 @@ func run(t *testing.T, cfg *action.Configuration, s step) (*release.Release, err
 		u.Namespace = namespace
 		u.ReuseValues = s.command == reuseValuesCommand
 		u.ResetThenReuseValues = s.command == resetThenReuseValuesCommand
-		r, err = u.Run(releaseName, s.chart(t), values)
+		r, err = u.Run(name, s.chart(t), values)
 	}
 	if err != nil {
 		return nil, err

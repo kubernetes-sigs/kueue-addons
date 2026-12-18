@@ -58,6 +58,7 @@ updates:
     directories:
       - "/tools/debug"
       - "/extensions/kueue-populator"
+      - "/extensions/kueue-priority-booster"
       - "/hack/images/distroless"
       - "/hack/images/golang"
       - "/hack/testing/shellcheck"
