@@ -17,6 +17,9 @@ GO_BUILD_ENV ?=
 
 GIT_TAG ?= $(shell git describe --tags --dirty --always)
 GIT_COMMIT ?= $(shell git rev-parse HEAD)
+# The latest release on this branch, and the branch, which tags its staging
+# images. make prepare-release updates both; see RELEASE.md.
+RELEASE_VERSION ?= v0.0.1
 RELEASE_BRANCH ?= main
 
 PLATFORMS ?= linux/amd64,linux/arm64,linux/s390x,linux/ppc64le
@@ -29,10 +32,14 @@ IMAGE_BUILD_EXTRA_OPTS ?=
 # (e.g. hack/dump_cache.sh in kueue) continue to work.
 STAGING_IMAGE_REGISTRY := us-central1-docker.pkg.dev/k8s-staging-images/kueue
 IMAGE_REGISTRY ?= $(STAGING_IMAGE_REGISTRY)
+# Released versions (vX.Y.Z tags) are promoted to this registry.
+PROD_IMAGE_REGISTRY ?= registry.k8s.io/kueue-addons
+HELM_CHART_REPO ?= $(STAGING_IMAGE_REGISTRY)/charts
 
 PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
 BIN_DIR ?= $(PROJECT_DIR)/bin
 ARTIFACTS ?= $(PROJECT_DIR)/artifacts
+RELEASE_ARTIFACTS ?= $(PROJECT_DIR)/release-artifacts
 TOOLS_DIR := $(PROJECT_DIR)/tools
 EXTENSIONS_DIR := $(PROJECT_DIR)/extensions
 HACK_DIR := $(PROJECT_DIR)/hack
@@ -70,6 +77,7 @@ HELM_PLUGINS_DIR = $(BIN_DIR)/helm-plugins
 HELM_TEST_DIR = $(PROJECT_DIR)/test/helm
 HELM_UNITTEST_VERSION ?= $(shell $(GO_CMD) -C $(HACK_TOOLS_DIR) list -m -f '{{.Version}}' github.com/helm-unittest/helm-unittest)
 CONTROLLER_GEN = $(BIN_DIR)/controller-gen
+YQ = $(BIN_DIR)/yq
 
 GO_FMT ?= gofmt
 
@@ -240,6 +248,10 @@ kustomize: $(BIN_DIR) ## Build the pinned kustomize tool.
 controller-gen: $(BIN_DIR) ## Build the pinned controller-gen tool.
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(CONTROLLER_GEN) sigs.k8s.io/controller-tools/cmd/controller-gen
 
+.PHONY: yq
+yq: $(BIN_DIR) ## Build the pinned yq tool.
+	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(YQ) github.com/mikefarah/yq/v4
+
 .PHONY: helm-unittest-plugin
 helm-unittest-plugin: helm ## Install the pinned helm-unittest plugin if necessary.
 	@# Helm registers the plugin before running its install hook, so plugin list can include an unusable plugin.
@@ -299,6 +311,63 @@ image-presubmit: ## Build all images without pushing them.
 	@builder=$$($(DOCKER_BUILDX_CMD) create --driver docker-container) || exit $$?; \
 	trap 'status=$$?; $(DOCKER_BUILDX_CMD) rm "$$builder" || status=1; exit $$status' EXIT; \
 	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build
+
+##@ Release
+
+# The images of a release tag (vX.Y.Z) are promoted to PROD_IMAGE_REGISTRY;
+# other builds use IMAGE_REGISTRY.
+RELEASE_IMAGE_REGISTRY = $(if $(shell echo '$(GIT_TAG)' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$$'),$(PROD_IMAGE_REGISTRY),$(IMAGE_REGISTRY))
+
+.PHONY: helm-chart-package
+helm-chart-package: helm yq ## Package the Helm charts as versioned archives in DEST_CHART_DIR (default bin/charts).
+	DEST_CHART_DIR="$(DEST_CHART_DIR)" GIT_TAG="$(GIT_TAG)" \
+		STAGING_IMAGE_REGISTRY="$(STAGING_IMAGE_REGISTRY)" IMAGE_REGISTRY="$(IMAGE_REGISTRY)" \
+		PROD_IMAGE_REGISTRY="$(PROD_IMAGE_REGISTRY)" HELM_CHART_REPO="$(HELM_CHART_REPO)" \
+		HELM_CHART_PUSH="$(HELM_CHART_PUSH)" HELM="$(HELM)" YQ="$(YQ)" \
+		$(HACK_DIR)/helm-chart-package.sh
+
+.PHONY: helm-chart-push
+helm-chart-push: HELM_CHART_PUSH=true
+helm-chart-push: helm-chart-package ## Package the Helm charts and push them to HELM_CHART_REPO.
+
+.PHONY: release-artifacts
+release-artifacts: kustomize ## Generate the files to attach to a GitHub release in RELEASE_ARTIFACTS.
+	rm -rf "$(RELEASE_ARTIFACTS)"
+	mkdir -p "$(RELEASE_ARTIFACTS)"
+	$(MAKE) helm-chart-package DEST_CHART_DIR="$(RELEASE_ARTIFACTS)"
+	@tmp_dir=$$(mktemp -d); \
+	trap 'rm -rf "$$tmp_dir"' EXIT; \
+	for config in $(EXTENSIONS_DIR)/*/config; do \
+		name=$$(basename "$$(dirname "$$config")"); \
+		cp -R "$$config" "$$tmp_dir/$$name"; \
+		(cd "$$tmp_dir/$$name" && $(KUSTOMIZE) edit set image controller=$(RELEASE_IMAGE_REGISTRY)/$$name:$(GIT_TAG)); \
+		$(KUSTOMIZE) build "$$tmp_dir/$$name" > "$(RELEASE_ARTIFACTS)/$$name.yaml"; \
+		echo "Wrote $(RELEASE_ARTIFACTS)/$$name.yaml"; \
+	done
+
+# hack/releasing/prepare_pull.sh runs this in the pull requests that prepare a
+# release, with RELEASE_BRANCH=release-X.Y for the release branch and
+# RELEASE_BRANCH=main for main. The staging images of a branch are tagged with
+# its name.
+.PHONY: prepare-release
+prepare-release: yq ## Set the versions to RELEASE_VERSION (vX.Y.Z) and the staging image tags to RELEASE_BRANCH.
+	@if ! echo '$(RELEASE_VERSION)' | grep -qE '^v[0-9]+\.[0-9]+\.[0-9]+$$'; then \
+		echo "Set RELEASE_VERSION to a release version like v0.1.0; got \"$(RELEASE_VERSION)\"." >&2; \
+		exit 1; \
+	fi
+	@if ! echo '$(RELEASE_BRANCH)' | grep -qE '^(main|release-[0-9]+\.[0-9]+)$$'; then \
+		echo "Set RELEASE_BRANCH to main or release-X.Y; got \"$(RELEASE_BRANCH)\"." >&2; \
+		exit 1; \
+	fi
+	perl -pi -e 's/^RELEASE_VERSION \?= .*/RELEASE_VERSION ?= $(RELEASE_VERSION)/; s/^RELEASE_BRANCH \?= .*/RELEASE_BRANCH ?= $(RELEASE_BRANCH)/' \
+		$(PROJECT_DIR)/Makefile
+	for chart in $(PROJECT_DIR)/charts/*/; do \
+		$(YQ) e '.version = "$(RELEASE_VERSION:v%=%)" | .appVersion = "$(RELEASE_VERSION)"' -i "$$chart/Chart.yaml"; \
+		$(YQ) e 'with(.[] | select(tag == "!!map" and has("image")); .image.tag = "$(RELEASE_BRANCH)")' -i "$$chart/values.yaml"; \
+	done
+	perl -pi -e 's/^(\s*newTag:) .*/$$1 $(RELEASE_BRANCH)/' $(EXTENSIONS_DIR)/*/config/kustomization.yaml
+	perl -pi -e 's/--version [0-9]+\.[0-9]+\.[0-9]+/--version $(RELEASE_VERSION:v%=%)/g' \
+		$(PROJECT_DIR)/charts/*/README.md $(EXTENSIONS_DIR)/*/README.md
 
 ##@ Debug
 
