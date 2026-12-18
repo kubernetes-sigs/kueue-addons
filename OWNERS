@@ -5,6 +5,8 @@ filters:
   ".*":
     approvers:
       - kueue-addons-approvers
+    reviewers:
+      - kueue-addons-reviewers
 
   "^Makefile$":
     approvers:
