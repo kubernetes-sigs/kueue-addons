@@ -70,6 +70,10 @@ HELM_PLUGINS_DIR = $(BIN_DIR)/helm-plugins
 HELM_TEST_DIR = $(PROJECT_DIR)/test/helm
 HELM_UNITTEST_VERSION ?= $(shell $(GO_CMD) -C $(HACK_TOOLS_DIR) list -m -f '{{.Version}}' github.com/helm-unittest/helm-unittest)
 CONTROLLER_GEN = $(BIN_DIR)/controller-gen
+# yaml-processor generates Helm chart templates from the extension manifests.
+# hack/tools/go.mod pins the kueue hack/tools commit of the kueue release in go.mod.
+YAML_PROCESSOR = $(BIN_DIR)/yaml-processor
+YAML_PROCESSOR_LOG_LEVEL ?= info
 
 GO_FMT ?= gofmt
 
@@ -131,7 +135,10 @@ test-integration: kueue-crds envtest ginkgo ## Run integration tests.
 test-e2e: kueue-populator-test-e2e ## Run all e2e tests.
 
 .PHONY: manifests
-manifests: kueue-populator-manifests ## Generate the RBAC manifests of all extensions.
+manifests: kueue-populator-manifests kueue-priority-booster-manifests ## Generate the RBAC manifests of all extensions.
+
+.PHONY: update-helm
+update-helm: kueue-priority-booster-update-helm ## Generate the Helm chart templates of all extensions from their manifests.
 
 # Run when sigs.k8s.io/kueue changes in go.mod; the Dependabot Version Sync
 # workflow runs it on the dependabot pull requests.
@@ -182,11 +189,11 @@ lint-fix: GOLANGCI_LINT_FIX=--fix
 lint-fix: ci-lint ## Fix issues found by golangci-lint where possible.
 
 .PHONY: manifests-verify
-manifests-verify: manifests ## Verify the generated manifests are up to date.
-	@if [ -n "$$(git status --porcelain -- $(EXTENSIONS_DIR)/*/config)" ]; then \
-		git status --short -- $(EXTENSIONS_DIR)/*/config; \
-		git --no-pager diff $(EXTENSIONS_DIR)/*/config; \
-		echo "The generated manifests are out of date; run make manifests." >&2; \
+manifests-verify: manifests update-helm ## Verify the generated manifests and Helm chart templates are up to date.
+	@if [ -n "$$(git status --porcelain -- $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates)" ]; then \
+		git status --short -- $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates; \
+		git --no-pager diff $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates; \
+		echo "The generated manifests are out of date; run make manifests update-helm." >&2; \
 		exit 1; \
 	fi
 
@@ -264,6 +271,10 @@ kustomize: $(BIN_DIR) ## Build the pinned kustomize tool.
 controller-gen: $(BIN_DIR) ## Build the pinned controller-gen tool.
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(CONTROLLER_GEN) sigs.k8s.io/controller-tools/cmd/controller-gen
 
+.PHONY: yaml-processor
+yaml-processor: $(BIN_DIR) ## Build the pinned yaml-processor tool from kueue.
+	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(YAML_PROCESSOR) sigs.k8s.io/kueue/hack/tools/yaml-processor
+
 .PHONY: helm-unittest-plugin
 helm-unittest-plugin: helm ## Install the pinned helm-unittest plugin if necessary.
 	@# Helm registers the plugin before running its install hook, so plugin list can include an unusable plugin.
@@ -322,7 +333,7 @@ helm: $(BIN_DIR) ## Download the pinned helm if necessary.
 image-presubmit: ## Build all images without pushing them.
 	@builder=$$($(DOCKER_BUILDX_CMD) create --driver docker-container) || exit $$?; \
 	trap 'status=$$?; $(DOCKER_BUILDX_CMD) rm "$$builder" || status=1; exit $$status' EXIT; \
-	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build
+	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build kueue-priority-booster-image-build
 
 ##@ Debug
 
@@ -413,4 +424,42 @@ kueue-populator-test-e2e: kueue-populator-image ginkgo kind kubectl kustomize he
 	$(E2E_ENV) KIND_CLUSTER_NAME=kueue-populator-e2e E2E_TARGET_FOLDER=kueue-populator \
 		E2E_DEPLOY_DIR=$(EXTENSIONS_DIR)/kueue-populator/config E2E_IMAGE=$(IMAGE_REGISTRY)/kueue-populator:$(GIT_TAG) \
 		$(HACK_DIR)/testing/e2e-test.sh
+
+##@ kueue-priority-booster
+
+.PHONY: kueue-priority-booster-manifests
+kueue-priority-booster-manifests: controller-gen ## Generate the kueue-priority-booster RBAC from its kubebuilder markers.
+	$(CONTROLLER_GEN) rbac:roleName=kueue-priority-booster-role output:rbac:artifacts:config=$(EXTENSIONS_DIR)/kueue-priority-booster/config/rbac \
+		paths="./extensions/kueue-priority-booster/pkg/controller/..."
+
+.PHONY: kueue-priority-booster-update-helm
+kueue-priority-booster-update-helm: kueue-priority-booster-manifests yaml-processor ## Generate the kueue-priority-booster chart RBAC templates from its manifests.
+	$(YAML_PROCESSOR) -zap-log-level=$(YAML_PROCESSOR_LOG_LEVEL) $(EXTENSIONS_DIR)/kueue-priority-booster/processing-plan.yaml
+
+.PHONY: kueue-priority-booster-build
+kueue-priority-booster-build: ## Build the kueue-priority-booster binary.
+	$(GO_BUILD_ENV) $(GO_CMD) build -ldflags="$(LD_FLAGS)" -o $(BIN_DIR)/kueue-priority-booster ./extensions/kueue-priority-booster
+
+.PHONY: kueue-priority-booster-image-build
+kueue-priority-booster-image-build: ## Build the kueue-priority-booster image.
+	$(IMAGE_BUILD_CMD) \
+		-t $(IMAGE_REGISTRY)/kueue-priority-booster:$(GIT_TAG) \
+		-t $(IMAGE_REGISTRY)/kueue-priority-booster:$(RELEASE_BRANCH) \
+		--platform=$(PLATFORMS) \
+		--build-arg BASE_IMAGE=$(BASE_IMAGE) \
+		--build-arg BUILDER_IMAGE=$(BUILDER_IMAGE) \
+		--build-arg CGO_ENABLED=$(CGO_ENABLED) \
+		$(PUSH) \
+		$(IMAGE_BUILD_EXTRA_OPTS) \
+		-f $(EXTENSIONS_DIR)/kueue-priority-booster/Dockerfile $(PROJECT_DIR)
+
+.PHONY: kueue-priority-booster-image-push
+kueue-priority-booster-image-push: PUSH=--push
+kueue-priority-booster-image-push: kueue-priority-booster-image-build ## Build and push the kueue-priority-booster image to the registry.
+
+# Build a local $(IMAGE_REGISTRY)/kueue-priority-booster image for the host platform.
+.PHONY: kueue-priority-booster-image
+kueue-priority-booster-image: PLATFORMS=$(HOST_IMAGE_PLATFORM)
+kueue-priority-booster-image: PUSH=--load
+kueue-priority-booster-image: kueue-priority-booster-image-build ## Build the kueue-priority-booster image and load it into the local docker.
 

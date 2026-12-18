@@ -50,6 +50,39 @@ func packagedPopulatorChart(t *testing.T, appVersion string) *chart.Chart {
 	return c
 }
 
+const (
+	// priorityBoosterRelease is the release name that the Priority Booster
+	// chart README installs with.
+	priorityBoosterRelease = "kueue-priority-booster"
+	// priorityBoosterManager is the manager container of the Priority Booster Deployment.
+	priorityBoosterManager = "kueue-priority-booster-kueue-priority-booster.manager"
+)
+
+// oldPackagedPriorityBoosterChart and newPackagedPriorityBoosterChart stand in
+// for two packaged Priority Booster chart releases.
+func oldPackagedPriorityBoosterChart(t *testing.T) *chart.Chart {
+	t.Helper()
+	return packagedPriorityBoosterChart(t, "v0.0.1")
+}
+
+func newPackagedPriorityBoosterChart(t *testing.T) *chart.Chart {
+	t.Helper()
+	return packagedPriorityBoosterChart(t, "v0.0.2")
+}
+
+// packagedPriorityBoosterChart stands in for a packaged Priority Booster chart
+// release, which has an empty image tag so that the image follows the chart's
+// appVersion.
+func packagedPriorityBoosterChart(t *testing.T, appVersion string) *chart.Chart {
+	t.Helper()
+	c := priorityBoosterChart(t)
+	c.Metadata.AppVersion = appVersion
+	if err := unstructured.SetNestedField(c.Values, "", "kueuePriorityBooster", "image", "tag"); err != nil {
+		t.Fatalf("Setting the Priority Booster image tag: %v", err)
+	}
+	return c
+}
+
 func TestImageTagsAcrossUpgrades(t *testing.T) {
 	runCases(t, map[string]upgradeCase{
 		"Populator default tag follows the new appVersion with --reuse-values": {
@@ -76,6 +109,35 @@ func TestImageTagsAcrossUpgrades(t *testing.T) {
 			},
 			images: map[string]string{
 				populatorManager: "us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-populator:0",
+			},
+		},
+		"Priority Booster default tag follows the new appVersion with --reuse-values": {
+			release: priorityBoosterRelease,
+			steps: []step{
+				install(oldPackagedPriorityBoosterChart, ""),
+				reuseValues(newPackagedPriorityBoosterChart, ""),
+			},
+			images: map[string]string{
+				priorityBoosterManager: "us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-priority-booster:v0.0.2",
+			},
+		},
+		"Priority Booster preserves an explicit image tag": {
+			release: priorityBoosterRelease,
+			steps: []step{
+				install(oldPackagedPriorityBoosterChart, `kueuePriorityBooster: {image: {tag: custom}}`),
+				reuseValues(newPackagedPriorityBoosterChart, ""),
+			},
+			images: map[string]string{
+				priorityBoosterManager: "us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-priority-booster:custom",
+			},
+		},
+		"Priority Booster preserves a zero image tag": {
+			release: priorityBoosterRelease,
+			steps: []step{
+				install(oldPackagedPriorityBoosterChart, `kueuePriorityBooster: {image: {tag: 0}}`),
+			},
+			images: map[string]string{
+				priorityBoosterManager: "us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-priority-booster:0",
 			},
 		},
 	})
