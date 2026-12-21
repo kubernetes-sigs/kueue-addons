@@ -34,7 +34,7 @@ Learn more about the plan in [kubernetes-sigs/kueue#20918](https://github.com/ku
 
 Each component has its own guide; start with its README from the table above.
 
-Kueue Add-ons is tested with **Kueue v0.21.1**, the version in [`go.mod`](go.mod).
+Kueue Add-ons is tested with **Kueue v0.21.2**, the version in [`go.mod`](go.mod).
 
 The images are built from `main` and pushed to the Kueue staging registry, under the same names as when they were built in the Kueue repository:
 
