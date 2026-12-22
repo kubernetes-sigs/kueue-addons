@@ -15,6 +15,6 @@ configMapGenerator:
 
 images:
 - name: importer
-  newName: us-central1-docker.pkg.dev/k8s-staging-images/kueue/importer
+  newName: us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/importer
 
 namespace: kueue-importer

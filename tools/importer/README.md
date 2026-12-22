@@ -205,8 +205,8 @@ Make the created image accessible by your cluster.
 make kustomize && (cd tools/importer/run-in-cluster && ../../../bin/kustomize edit set image importer=<image:tag>)
 ```
 You can use the image that you built in step one or one of images published in
-https://us-central1-docker.pkg.dev/k8s-staging-images/kueue/importer, for example:
-`us-central1-docker.pkg.dev/k8s-staging-images/kueue/importer:main`
+https://us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/importer, for example:
+`us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/importer:main`
 
 3. Update the importer args in `tools/importer/run-in-cluster/importer.yaml` as needed.
 

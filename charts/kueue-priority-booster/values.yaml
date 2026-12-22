@@ -1,6 +1,6 @@
 kueuePriorityBooster:
   image:
-    repository: us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-priority-booster
+    repository: us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-priority-booster
     tag: main
     pullPolicy: Always
   imagePullSecrets: []
