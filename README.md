@@ -22,6 +22,7 @@ Learn more about the plan in [kubernetes-sigs/kueue#20918](https://github.com/ku
 | [debug](tools/debug) | A minimal image to attach to a running Kueue Pod with `kubectl debug`. |
 | [kueue-populator](extensions/kueue-populator) | Creates a LocalQueue in every namespace that matches the `namespaceSelector` of a ClusterQueue. Deploy it with its [Helm chart](charts/kueue-populator). |
 | [kueue-priority-booster](extensions/kueue-priority-booster) | Lowers the priority of a Workload after it has run for a while, so that pending Workloads with the same priority can preempt it (time sharing). Deploy it with its [Helm chart](charts/kueue-priority-booster). |
+| [kueue-flink](integrations/flink) | External Kueue integration for Apache Flink Kubernetes Operator `FlinkDeployment` workloads, with `PodsReady` tracking and Topology-Aware Scheduling. |
 
 <details>
 <summary><strong>Coming next:</strong> integrations with Kueue</summary>
@@ -43,12 +44,13 @@ us-central1-docker.pkg.dev/k8s-staging-images/kueue/importer:main
 us-central1-docker.pkg.dev/k8s-staging-images/kueue/debug:main
 us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-populator:main
 us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-priority-booster:main
+us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-flink:main
 ```
 
 <details>
 <summary><strong>Build and test locally</strong></summary>
 
-- **Build:** `make <component>-build` builds a binary, such as `make kueue-populator-build`; `make <component>-image` loads its image into the local Docker. The components are `importer`, `kueue-populator` and `kueue-priority-booster`.
+- **Build:** `make <component>-build` builds a binary, such as `make kueue-populator-build`; `make <component>-image` loads its image into the local Docker. The components are `importer`, `kueue-populator`, `kueue-priority-booster` and `kueue-flink`.
 - **Test:** `make test` runs the unit tests, `make test-integration` the integration tests and `make test-e2e` the e2e tests on kind (needs Docker).
 - **Verify:** `make verify` runs the same checks as the `pull-kueue-addons-verify-main` presubmit.
 
