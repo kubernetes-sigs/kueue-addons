@@ -9,5 +9,7 @@ aliases:
     - tenzen-y
   kueue-addons-reviewers:
     - reruno
+  kueue-priority-booster-reviewers:
+    - vladikkuzn
   release-team:
     - Singularity23x0
