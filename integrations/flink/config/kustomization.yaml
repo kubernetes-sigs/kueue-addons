@@ -1,0 +1,47 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - rbac/service_account.yaml
+  - rbac/role.yaml
+  - rbac/role_binding.yaml
+  - manager/manager.yaml
+  - webhook/service.yaml
+  - webhook/manifests.yaml
+
+images:
+  - name: controller
+    newName: us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-flink
+    newTag: main
+
+patches:
+  - target:
+      group: admissionregistration.k8s.io
+      version: v1
+      kind: MutatingWebhookConfiguration
+      name: mutating-webhook-configuration
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: kueue-flink-mutating-webhook-configuration
+      - op: replace
+        path: /webhooks/0/clientConfig/service/name
+        value: kueue-flink-webhook-service
+      - op: replace
+        path: /webhooks/0/clientConfig/service/namespace
+        value: kueue-system
+  - target:
+      group: admissionregistration.k8s.io
+      version: v1
+      kind: ValidatingWebhookConfiguration
+      name: validating-webhook-configuration
+    patch: |-
+      - op: replace
+        path: /metadata/name
+        value: kueue-flink-validating-webhook-configuration
+      - op: replace
+        path: /webhooks/0/clientConfig/service/name
+        value: kueue-flink-webhook-service
+      - op: replace
+        path: /webhooks/0/clientConfig/service/namespace
+        value: kueue-system

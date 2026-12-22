@@ -35,6 +35,7 @@ BIN_DIR ?= $(PROJECT_DIR)/bin
 ARTIFACTS ?= $(PROJECT_DIR)/artifacts
 TOOLS_DIR := $(PROJECT_DIR)/tools
 EXTENSIONS_DIR := $(PROJECT_DIR)/extensions
+INTEGRATIONS_DIR := $(PROJECT_DIR)/integrations
 HACK_DIR := $(PROJECT_DIR)/hack
 HACK_TOOLS_DIR := $(HACK_DIR)/tools
 
@@ -135,7 +136,7 @@ test-integration: kueue-crds envtest ginkgo ## Run integration tests.
 test-e2e: kueue-populator-test-e2e ## Run all e2e tests.
 
 .PHONY: manifests
-manifests: kueue-populator-manifests kueue-priority-booster-manifests ## Generate the RBAC manifests of all extensions.
+manifests: kueue-populator-manifests kueue-priority-booster-manifests kueue-flink-manifests ## Generate manifests and deepcopy code of all extensions and integrations.
 
 .PHONY: update-helm
 update-helm: kueue-priority-booster-update-helm ## Generate the Helm chart templates of all extensions from their manifests.
@@ -189,10 +190,10 @@ lint-fix: GOLANGCI_LINT_FIX=--fix
 lint-fix: ci-lint ## Fix issues found by golangci-lint where possible.
 
 .PHONY: manifests-verify
-manifests-verify: manifests update-helm ## Verify the generated manifests and Helm chart templates are up to date.
-	@if [ -n "$$(git status --porcelain -- $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates)" ]; then \
-		git status --short -- $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates; \
-		git --no-pager diff $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates; \
+manifests-verify: manifests update-helm ## Verify the generated manifests, deepcopy code, and Helm chart templates are up to date.
+	@if [ -n "$$(git status --porcelain -- $(EXTENSIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/apis $(PROJECT_DIR)/charts/*/templates)" ]; then \
+		git status --short -- $(EXTENSIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/apis $(PROJECT_DIR)/charts/*/templates; \
+		git --no-pager diff $(EXTENSIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/apis $(PROJECT_DIR)/charts/*/templates; \
 		echo "The generated manifests are out of date; run make manifests update-helm." >&2; \
 		exit 1; \
 	fi
@@ -333,7 +334,7 @@ helm: $(BIN_DIR) ## Download the pinned helm if necessary.
 image-presubmit: ## Build all images without pushing them.
 	@builder=$$($(DOCKER_BUILDX_CMD) create --driver docker-container) || exit $$?; \
 	trap 'status=$$?; $(DOCKER_BUILDX_CMD) rm "$$builder" || status=1; exit $$status' EXIT; \
-	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build kueue-priority-booster-image-build
+	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build kueue-priority-booster-image-build kueue-flink-image-build
 
 ##@ Debug
 
@@ -462,4 +463,42 @@ kueue-priority-booster-image-push: kueue-priority-booster-image-build ## Build a
 kueue-priority-booster-image: PLATFORMS=$(HOST_IMAGE_PLATFORM)
 kueue-priority-booster-image: PUSH=--load
 kueue-priority-booster-image: kueue-priority-booster-image-build ## Build the kueue-priority-booster image and load it into the local docker.
+
+##@ kueue-flink
+
+.PHONY: kueue-flink-manifests
+kueue-flink-manifests: controller-gen ## Generate the kueue-flink RBAC, webhook, and deepcopy artifacts.
+	$(CONTROLLER_GEN) rbac:roleName=kueue-flink-role webhook \
+		paths="./integrations/flink/..." \
+		output:rbac:artifacts:config=$(INTEGRATIONS_DIR)/flink/config/rbac \
+		output:webhook:artifacts:config=$(INTEGRATIONS_DIR)/flink/config/webhook
+	$(CONTROLLER_GEN) object:headerFile="$(HACK_DIR)/boilerplate.go.txt" \
+		paths="./integrations/flink/apis/..."
+
+.PHONY: kueue-flink-build
+kueue-flink-build: ## Build the kueue-flink binary.
+	$(GO_BUILD_ENV) $(GO_CMD) build -ldflags="$(LD_FLAGS)" -o $(BIN_DIR)/kueue-flink ./integrations/flink
+
+.PHONY: kueue-flink-image-build
+kueue-flink-image-build: ## Build the kueue-flink image.
+	$(IMAGE_BUILD_CMD) \
+		-t $(IMAGE_REGISTRY)/kueue-flink:$(GIT_TAG) \
+		-t $(IMAGE_REGISTRY)/kueue-flink:$(RELEASE_BRANCH) \
+		--platform=$(PLATFORMS) \
+		--build-arg BASE_IMAGE=$(BASE_IMAGE) \
+		--build-arg BUILDER_IMAGE=$(BUILDER_IMAGE) \
+		--build-arg CGO_ENABLED=$(CGO_ENABLED) \
+		$(PUSH) \
+		$(IMAGE_BUILD_EXTRA_OPTS) \
+		-f $(INTEGRATIONS_DIR)/flink/Dockerfile $(PROJECT_DIR)
+
+.PHONY: kueue-flink-image-push
+kueue-flink-image-push: PUSH=--push
+kueue-flink-image-push: kueue-flink-image-build ## Build and push the kueue-flink image to the registry.
+
+# Build a local $(IMAGE_REGISTRY)/kueue-flink image for the host platform.
+.PHONY: kueue-flink-image
+kueue-flink-image: PLATFORMS=$(HOST_IMAGE_PLATFORM)
+kueue-flink-image: PUSH=--load
+kueue-flink-image: kueue-flink-image-build ## Build the kueue-flink image and load it into the local docker.
 
