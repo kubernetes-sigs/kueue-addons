@@ -29,6 +29,9 @@ IMAGE_BUILD_EXTRA_OPTS ?=
 # (e.g. hack/dump_cache.sh in kueue) continue to work.
 STAGING_IMAGE_REGISTRY := us-central1-docker.pkg.dev/k8s-staging-images/kueue
 IMAGE_REGISTRY ?= $(STAGING_IMAGE_REGISTRY)
+HELM_CHART_REPO ?= $(STAGING_IMAGE_REGISTRY)/charts
+
+REGISTRY_RETRIABLE_ERRORS := context deadline exceeded|unexpected status from HEAD request to .*: 401 Unauthorized|502:? Bad Gateway|connection reset by peer|too ?many ?requests|ref .* locked for .*: unavailable|tls handshake timeout|stream error: stream ID [0-9]+; INTERNAL_ERROR|http2: server sent GOAWAY|500:? Internal Server Error|503:? Service Unavailable|i/o timeout
 
 PROJECT_DIR := $(shell dirname $(abspath $(lastword $(MAKEFILE_LIST))))
 BIN_DIR ?= $(PROJECT_DIR)/bin
@@ -74,6 +77,7 @@ CONTROLLER_GEN = $(BIN_DIR)/controller-gen
 # hack/tools/go.mod pins the kueue hack/tools commit of the kueue release in go.mod.
 YAML_PROCESSOR = $(BIN_DIR)/yaml-processor
 YAML_PROCESSOR_LOG_LEVEL ?= info
+YQ = $(BIN_DIR)/yq
 
 GO_FMT ?= gofmt
 
@@ -275,6 +279,10 @@ controller-gen: $(BIN_DIR) ## Build the pinned controller-gen tool.
 yaml-processor: $(BIN_DIR) ## Build the pinned yaml-processor tool from kueue.
 	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(YAML_PROCESSOR) sigs.k8s.io/kueue/hack/tools/yaml-processor
 
+.PHONY: yq
+yq: $(BIN_DIR) ## Build the pinned yq tool.
+	$(GO_CMD) -C $(HACK_TOOLS_DIR) build -o $(YQ) github.com/mikefarah/yq/v4
+
 .PHONY: helm-unittest-plugin
 helm-unittest-plugin: helm ## Install the pinned helm-unittest plugin if necessary.
 	@# Helm registers the plugin before running its install hook, so plugin list can include an unusable plugin.
@@ -334,6 +342,20 @@ image-presubmit: ## Build all images without pushing them.
 	@builder=$$($(DOCKER_BUILDX_CMD) create --driver docker-container) || exit $$?; \
 	trap 'status=$$?; $(DOCKER_BUILDX_CMD) rm "$$builder" || status=1; exit $$status' EXIT; \
 	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build kueue-priority-booster-image-build
+
+##@ Release
+
+.PHONY: helm-chart-package
+helm-chart-package: helm yq ## Package the Helm charts as versioned archives in DEST_CHART_DIR (default bin/charts).
+	DEST_CHART_DIR="$(DEST_CHART_DIR)" GIT_TAG="$(GIT_TAG)" \
+		STAGING_IMAGE_REGISTRY="$(STAGING_IMAGE_REGISTRY)" IMAGE_REGISTRY="$(IMAGE_REGISTRY)" \
+		HELM_CHART_REPO="$(HELM_CHART_REPO)" HELM_CHART_PUSH="$(HELM_CHART_PUSH)" \
+		HELM="$(HELM)" YQ="$(YQ)" REGISTRY_RETRIABLE_ERRORS="$(REGISTRY_RETRIABLE_ERRORS)" \
+		$(HACK_DIR)/helm-chart-package.sh
+
+.PHONY: helm-chart-push
+helm-chart-push: HELM_CHART_PUSH=true
+helm-chart-push: helm-chart-package ## Package the Helm charts and push them to HELM_CHART_REPO.
 
 ##@ Debug
 
