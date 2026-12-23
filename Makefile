@@ -25,9 +25,7 @@ DOCKER_BUILDX_CMD ?= docker buildx
 IMAGE_BUILD_CMD ?= $(DOCKER_BUILDX_CMD) build
 IMAGE_BUILD_EXTRA_OPTS ?=
 
-# Images keep the registry path they had in kueue, so existing consumers
-# (e.g. hack/dump_cache.sh in kueue) continue to work.
-STAGING_IMAGE_REGISTRY := us-central1-docker.pkg.dev/k8s-staging-images/kueue
+STAGING_IMAGE_REGISTRY := us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons
 IMAGE_REGISTRY ?= $(STAGING_IMAGE_REGISTRY)
 HELM_CHART_REPO ?= $(STAGING_IMAGE_REGISTRY)/charts
 
@@ -361,7 +359,7 @@ helm-chart-push: helm-chart-package ## Package the Helm charts and push them to 
 
 # Build an image that can be used with kubectl debug.
 # Developers don't need to build this image, as it is available as
-# us-central1-docker.pkg.dev/k8s-staging-images/kueue/debug:main
+# us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/debug:main
 .PHONY: debug-image-build
 debug-image-build: ## Build the debug image.
 	$(IMAGE_BUILD_CMD) \

@@ -36,13 +36,13 @@ Each component has its own guide; start with its README from the table above.
 
 Kueue Add-ons is tested with **Kueue v0.21.2**, the version in [`go.mod`](go.mod).
 
-The images are built from `main` and pushed to the Kueue staging registry, under the same names as when they were built in the Kueue repository:
+The images are built from `main` and pushed to the Kueue Add-ons staging registry:
 
 ```shell
-us-central1-docker.pkg.dev/k8s-staging-images/kueue/importer:main
-us-central1-docker.pkg.dev/k8s-staging-images/kueue/debug:main
-us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-populator:main
-us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-priority-booster:main
+us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/importer:main
+us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/debug:main
+us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-populator:main
+us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-priority-booster:main
 ```
 
 <details>

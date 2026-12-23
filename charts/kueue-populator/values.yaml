@@ -2,7 +2,7 @@
 kueuePopulator:
   image:
     # -- Populator's image repository
-    repository: us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-populator
+    repository: us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-populator
     # -- Populator's image tag
     tag: main
     # -- Populator's image pullPolicy.

@@ -22,7 +22,7 @@ To build the container image for all platforms:
 make kueue-populator-image-build
 ```
 
-The image will be tagged as `us-central1-docker.pkg.dev/k8s-staging-images/kueue/kueue-populator:$(GIT_TAG)`.
+The image will be tagged as `us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-populator:$(GIT_TAG)`.
 
 ## Deploy
 
