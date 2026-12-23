@@ -2,6 +2,8 @@
 bin
 # Test output
 artifacts
+# Output of make release-artifacts
+release-artifacts
 *.test
 *.out
 # Kueue CRDs rendered for the integration tests

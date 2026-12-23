@@ -33,7 +33,7 @@ By default, the Kueue dependency is **disabled** (`kueue.enabled=false`).
 You can install the chart directly from the OCI registry:
 
 ```bash
-helm install kueue-populator oci://registry.k8s.io/kueue/charts/kueue-populator \
+helm install kueue-populator oci://registry.k8s.io/kueue-addons/charts/kueue-populator \
   --version 0.21.1 \
   --namespace kueue-system \
   --create-namespace \
@@ -107,7 +107,7 @@ kueuePopulator:
 ```
 
 ```bash
-helm install kueue-populator oci://registry.k8s.io/kueue/charts/kueue-populator \
+helm install kueue-populator oci://registry.k8s.io/kueue-addons/charts/kueue-populator \
   --version 0.21.1 \
   --namespace kueue-system \
   --create-namespace \
@@ -120,7 +120,7 @@ For simple configuration you may also use the minimalistic command:
 > When using `--set` for keys containing dots (e.g., `cloud.google.com/gke-nodepool`), you must escape the dots with a backslash.
 
 ```bash
-helm install kueue-populator oci://registry.k8s.io/kueue/charts/kueue-populator \
+helm install kueue-populator oci://registry.k8s.io/kueue-addons/charts/kueue-populator \
   --version 0.21.1 \
   --namespace kueue-system \
   --create-namespace \
