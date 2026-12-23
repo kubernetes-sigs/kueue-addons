@@ -31,7 +31,7 @@ readonly ROOT_DIR
 
 DEST_CHART_DIR=${DEST_CHART_DIR:-${ROOT_DIR}/bin/charts}
 GIT_TAG=${GIT_TAG:-$(git -C "${ROOT_DIR}" describe --tags --dirty --always)}
-STAGING_IMAGE_REGISTRY=${STAGING_IMAGE_REGISTRY:-us-central1-docker.pkg.dev/k8s-staging-images/kueue}
+STAGING_IMAGE_REGISTRY=${STAGING_IMAGE_REGISTRY:-us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons}
 IMAGE_REGISTRY=${IMAGE_REGISTRY:-${STAGING_IMAGE_REGISTRY}}
 HELM_CHART_REPO=${HELM_CHART_REPO:-${STAGING_IMAGE_REGISTRY}/charts}
 HELM_CHART_PUSH=${HELM_CHART_PUSH:-false}
