@@ -45,6 +45,9 @@ Please do not remove items from the checklist
   - [ ] Run `GITHUB_USER=<your-user> ./hack/releasing/prepare_pull.sh --target main $VERSION` locally.
   - [ ] Wait for this PR to merge <!-- PREPARE_PULL_MAIN --> <!-- example #2 -->
 - [ ] Send an announcement email to `sig-scheduling@kubernetes.io` and `wg-batch@kubernetes.io` with the subject `[ANNOUNCE] Kueue Add-ons $VERSION is released`.
+- [ ] For major or minor releases, create the milestone for the next minor release and update prow to set it automatically for new PRs:
+  - [ ] Run `GITHUB_USER=<your-user> ./hack/releasing/milestone_pull.sh $VERSION` locally.
+  - [ ] Wait for this PR to merge <!-- MILESTONE_PULL --> <!-- example https://github.com/kubernetes/test-infra/pull/30222 -->
 - [ ] Close this issue.
 
 
