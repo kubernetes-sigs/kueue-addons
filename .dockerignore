@@ -1,5 +1,6 @@
 .git
 .github
+.openvex
 bin
 artifacts
 config/components/crd/_output
