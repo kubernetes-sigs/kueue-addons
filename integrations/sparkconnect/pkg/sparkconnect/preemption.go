@@ -18,21 +18,16 @@ package sparkconnect
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"time"
 
-	spark "github.com/kubeflow/spark-operator/v2/api/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/utils/clock"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
-	"sigs.k8s.io/kueue/pkg/workload"
-	"sigs.k8s.io/kueue/pkg/workload/patching"
+	"sigs.k8s.io/kueue/pkg/controller/jobframework"
+	"sigs.k8s.io/kueue/pkg/podset"
 )
 
 const (
@@ -43,67 +38,70 @@ const (
 
 // Record the server before opening its gate, so eviction can identify its
 // executors even if the server is already gone or the controller restarts.
-func (r *Reconciler) recordServerUID(ctx context.Context, wl *kueue.Workload, uid types.UID) error {
+func recordServerUID(ctx context.Context, c client.Client, wl *kueue.Workload, uid types.UID) error {
 	before := wl.DeepCopy()
 	if wl.Annotations == nil {
 		wl.Annotations = make(map[string]string)
 	}
 	wl.Annotations[admittedServerUIDAnnotation] = string(uid)
-	return r.Patch(ctx, wl, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	return c.Patch(ctx, wl, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
 }
 
-func (r *Reconciler) reconcileEviction(ctx context.Context, connect *spark.SparkConnect, wl *kueue.Workload) (ctrl.Result, error) {
-	if !workload.HasQuotaReservation(wl) {
-		return ctrl.Result{}, nil
+var errDraining = errors.New("waiting for SparkConnect Pods to terminate")
+
+func (j *sparkConnectJob) Stop(ctx context.Context, c client.Client, _ []podset.PodSetInfo, reason jobframework.StopReason, _ string) (bool, error) {
+	wl, err := j.workload(ctx, j.reader)
+	if err != nil {
+		return false, err
 	}
-	oldUID := types.UID(wl.Annotations[admittedServerUIDAnnotation])
-	var server corev1.Pod
-	err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: connect.Namespace, Name: connect.Name + "-server"}, &server)
-	if client.IgnoreNotFound(err) != nil {
-		return ctrl.Result{}, err
+	var oldUID types.UID
+	if wl != nil {
+		oldUID = types.UID(wl.Annotations[admittedServerUIDAnnotation])
 	}
-	if err == nil {
-		if !metav1.IsControlledBy(&server, connect) {
-			return ctrl.Result{}, fmt.Errorf("server pod %q has a different owner", server.Name)
+	// A Pod informer can still show a gated server just after the gate
+	// was removed. Confirm its state before reporting the service inactive.
+	if oldUID != "" && j.IsSuspended() {
+		var server corev1.Pod
+		err := j.reader.Get(ctx, client.ObjectKey{Namespace: j.Namespace, Name: j.Name + "-server"}, &server)
+		if client.IgnoreNotFound(err) != nil {
+			return false, err
 		}
-		if oldUID == "" && !hasGate(&server, admissionGate) {
-			return ctrl.Result{}, r.recordServerUID(ctx, wl, server.UID)
+		if err == nil {
+			j.server = &server
 		}
-		if server.UID == oldUID {
-			if server.DeletionTimestamp.IsZero() {
-				if err := client.IgnoreNotFound(r.Delete(ctx, &server, client.Preconditions{UID: &oldUID})); err != nil {
-					return ctrl.Result{}, err
-				}
+	}
+	stopped := false
+	if !j.IsSuspended() {
+		// Never delete a gated replacement, or a new Pod that reused this name.
+		if oldUID == "" && wl != nil {
+			if err := recordServerUID(ctx, c, wl, j.server.UID); err != nil {
+				return false, err
 			}
-			return ctrl.Result{RequeueAfter: drainRequeueAfter}, nil
 		}
-		if !hasGate(&server, admissionGate) {
-			return ctrl.Result{}, fmt.Errorf("replacement Server Pod %q started before readmission", server.Name)
+		if j.server.DeletionTimestamp.IsZero() {
+			if err := client.IgnoreNotFound(c.Delete(ctx, j.server, client.Preconditions{UID: &j.server.UID})); err != nil {
+				return false, err
+			}
+			stopped = true
 		}
-	}
-
-	if oldUID != "" {
-		remaining, err := r.hasServerDependents(ctx, wl.Namespace, oldUID)
+		j.draining = true
+	} else if oldUID != "" {
+		j.draining, err = j.hasServerDependents(ctx, oldUID)
 		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if remaining {
-			return ctrl.Result{RequeueAfter: drainRequeueAfter}, nil
+			return false, err
 		}
 	}
-	clk := clock.RealClock{}
-	return ctrl.Result{}, patching.PatchAdmissionStatus(ctx, r.Client, wl, clk, func(current *kueue.Workload) (bool, error) {
-		evicted := apimeta.FindStatusCondition(current.Status.Conditions, kueue.WorkloadEvicted)
-		if evicted == nil || evicted.Status != metav1.ConditionTrue || !workload.HasQuotaReservation(current) {
-			return false, nil
-		}
-		return workload.ReleaseQuotaAfterEviction(current, evicted, workload.IsRequeuedOnEviction(evicted.Reason), clk.Now()), nil
-	})
+	// Eviction waits on IsActive. For deletion the framework removes the
+	// finalizer as soon as Stop succeeds, so defer success until drain completes.
+	if j.draining && reason != jobframework.StopReasonWorkloadEvicted {
+		return stopped, errDraining
+	}
+	return stopped, nil
 }
 
-func (r *Reconciler) hasServerDependents(ctx context.Context, namespace string, uid types.UID) (bool, error) {
+func (j *sparkConnectJob) hasServerDependents(ctx context.Context, uid types.UID) (bool, error) {
 	var pods corev1.PodList
-	if err := r.APIReader.List(ctx, &pods, client.InNamespace(namespace)); err != nil {
+	if err := j.reader.List(ctx, &pods, client.InNamespace(j.Namespace)); err != nil {
 		return false, err
 	}
 	for i := range pods.Items {

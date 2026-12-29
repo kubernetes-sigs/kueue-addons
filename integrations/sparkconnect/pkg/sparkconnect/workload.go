@@ -17,6 +17,7 @@ limitations under the License.
 package sparkconnect
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -29,10 +30,15 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	"sigs.k8s.io/kueue/pkg/controller/jobframework"
+	"sigs.k8s.io/kueue/pkg/podset"
+	"sigs.k8s.io/kueue/pkg/workload"
 )
 
 const (
@@ -43,58 +49,90 @@ const (
 	bytesPerMiB    int64                 = 1 << 20
 )
 
+// The Kueue manager needs read-only access to the external Workload owner.
+// +kubebuilder:rbac:groups=sparkoperator.k8s.io,resources=sparkconnects,verbs=get;list;watch
+
 var sparkConnectGVK = spark.GroupVersion.WithKind("SparkConnect")
 
 func workloadName(connect *spark.SparkConnect) string {
 	return jobframework.GetWorkloadNameForOwnerWithGVK(connect.Name, connect.UID, sparkConnectGVK)
 }
 
-// NewWorkload builds the quota request from the gated Server Pod and the
-// fixed-size executor configuration. Using the live Server Pod accounts for
-// requests that the Spark Operator and Kubernetes have already defaulted.
-func NewWorkload(connect *spark.SparkConnect, server *corev1.Pod) (*kueue.Workload, error) {
-	queue := jobframework.QueueNameForObject(connect)
-	if queue == "" {
-		return nil, fmt.Errorf("SparkConnect %q has no local queue", connect.Name)
-	}
-	if server.Namespace != connect.Namespace || connect.UID == "" || !metav1.IsControlledBy(server, connect) {
-		return nil, fmt.Errorf("expected a Server Pod owned by SparkConnect %q", connect.Name)
-	}
-	if server.Spec.NodeName != "" || !slices.Contains(server.Spec.SchedulingGates, corev1.PodSchedulingGate{Name: admissionGate}) {
-		return nil, fmt.Errorf("expected a gated Server Pod owned by SparkConnect %q", connect.Name)
-	}
-	executor, err := executorPodSetFor(connect)
+var errWaitingForServer = errors.New("waiting for SparkConnect server")
+
+// PodSets accounts for defaults injected into the server by the Spark
+// Operator and Kubernetes. The executor template stays unchanged in the CR.
+func (j *sparkConnectJob) PodSets(ctx context.Context, c client.Client) ([]kueue.PodSet, error) {
+	wl, err := j.workload(ctx, c)
 	if err != nil {
 		return nil, err
 	}
-	var priorityClassRef *kueue.PriorityClassRef
-	if server.Spec.PriorityClassName != "" {
-		priorityClassRef = kueue.NewPodPriorityClassRef(server.Spec.PriorityClassName)
+	if !j.ownsServer() {
+		if wl == nil {
+			return nil, errWaitingForServer
+		}
+		return wl.Spec.DeepCopy().PodSets, nil
 	}
-	return &kueue.Workload{
-		Name:            workloadName(connect),
-		Namespace:       connect.Namespace,
-		OwnerReferences: []metav1.OwnerReference{*metav1.NewControllerRef(connect, sparkConnectGVK)},
-		Spec: kueue.WorkloadSpec{
-			QueueName:        queue,
-			Priority:         new(ptr.Deref(server.Spec.Priority, 0)),
-			PriorityClassRef: priorityClassRef,
-			PodSets: []kueue.PodSet{
-				{
-					Name:  serverPodSet,
-					Count: 1,
-					Template: corev1.PodTemplateSpec{
-						ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(server.Labels), Annotations: maps.Clone(server.Annotations)},
-						Spec:       *server.Spec.DeepCopy(),
-					},
-				},
-				executor,
-			},
+	if j.IsSuspended() && wl != nil && workload.HasQuotaReservation(wl) {
+		// A replacement Pod can differ even in generated volume names. Matching
+		// it now could delete the old reservation before Stop drains executors.
+		if workload.IsEvicted(wl) || !wl.DeletionTimestamp.IsZero() {
+			return wl.Spec.DeepCopy().PodSets, nil
+		}
+		if uid := types.UID(wl.Annotations[admittedServerUIDAnnotation]); uid != "" && uid != j.server.UID {
+			remaining, err := j.hasServerDependents(ctx, uid)
+			if err != nil {
+				return nil, err
+			}
+			if remaining {
+				return nil, errDraining
+			}
+		}
+	}
+	server := j.server
+	executor, err := executorPodSetFor(&j.SparkConnect)
+	if err != nil {
+		return nil, err
+	}
+	if !j.IsSuspended() {
+		// Match the placement applied by the executor webhook when jobframework
+		// compares the running job to its admitted Workload.
+		if wl != nil && wl.Status.Admission != nil {
+			j.running = hasActiveAdmission(wl) && wl.Annotations[admittedServerUIDAnnotation] == string(server.UID)
+			info, err := assignedPodSet(ctx, c, wl, executorPodSet)
+			if err != nil {
+				return nil, err
+			}
+			if err := podset.Merge(ctrl.LoggerFrom(ctx), &executor.Template.ObjectMeta, &executor.Template.Spec, info); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return []kueue.PodSet{{
+		Name: serverPodSet, Count: 1,
+		Template: corev1.PodTemplateSpec{
+			ObjectMeta: metav1.ObjectMeta{Labels: maps.Clone(server.Labels), Annotations: maps.Clone(server.Annotations)},
+			Spec:       *server.Spec.DeepCopy(),
 		},
-	}, nil
+	}, executor}, nil
 }
 
 func executorPodSetFor(connect *spark.SparkConnect) (kueue.PodSet, error) {
+	// These options change the Pods Spark creates after Kueue has reserved
+	// quota. Require the corresponding structured fields instead.
+	for _, key := range slices.Sorted(maps.Keys(connect.Spec.SparkConf)) {
+		switch {
+		case key == "spark.executor.resource.gpu.discoveryScript" && connect.Spec.Executor.GPU != nil:
+			// Discovery identifies the GPUs requested through spec.executor.gpu.
+			continue
+		case strings.HasPrefix(key, "spark.executor.resource."):
+			return kueue.PodSet{}, fmt.Errorf("unsupported spec.sparkConf[%s]: use spec.executor.gpu for GPUs", key)
+		case strings.HasPrefix(key, "spark.kubernetes.node.selector."), strings.HasPrefix(key, "spark.kubernetes.executor.node.selector."):
+			return kueue.PodSet{}, fmt.Errorf("unsupported spec.sparkConf[%s]: set nodeSelector in the Pod templates", key)
+		case key == "spark.kubernetes.executor.podTemplateFile":
+			return kueue.PodSet{}, fmt.Errorf("unsupported spec.sparkConf[%s]: use spec.executor.template", key)
+		}
+	}
 	if alloc := connect.Spec.DynamicAllocation; alloc != nil && alloc.Enabled {
 		return kueue.PodSet{}, errors.New("dynamic allocation is not supported")
 	}

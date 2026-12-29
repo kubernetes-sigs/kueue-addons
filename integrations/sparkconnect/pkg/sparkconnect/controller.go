@@ -18,6 +18,7 @@ package sparkconnect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -26,29 +27,40 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+	schdcache "sigs.k8s.io/kueue/pkg/cache/scheduler"
 	"sigs.k8s.io/kueue/pkg/controller/jobframework"
+	"sigs.k8s.io/kueue/pkg/metrics"
 	"sigs.k8s.io/kueue/pkg/podset"
 )
 
 type Reconciler struct {
 	client.Client
-	APIReader client.Reader
+	reader client.Reader
+	jobs   *jobframework.JobReconciler
 }
 
-func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(mgr).
+func NewReconciler(c client.Client, reader client.Reader, recorder events.EventRecorder, opts ...jobframework.Option) *Reconciler {
+	opts = append(opts, jobframework.WithCache(schdcache.New(c, schdcache.WithLocalQueueMetrics(&metrics.LocalQueueMetricsConfig{Enabled: false}))))
+	return &Reconciler{Client: c, reader: reader, jobs: jobframework.NewReconciler(c, recorder, opts...)}
+}
+
+func (r *Reconciler) SetupWithManager(ctx context.Context, mgr ctrl.Manager) error {
+	if err := jobframework.SetupWorkloadOwnerIndex(ctx, mgr.GetFieldIndexer(), sparkConnectGVK); err != nil {
+		return err
+	}
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&spark.SparkConnect{}).
 		Owns(&kueue.Workload{}).
 		Owns(&corev1.Pod{}).
-		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(executorRequests)).
-		Complete(r)
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(executorRequests))
+	return jobframework.WatchWorkloadPriorityClasses(b, r.Client, sparkConnectGVK, nil).Complete(r)
 }
 
 func executorRequests(_ context.Context, obj client.Object) []reconcile.Request {
@@ -63,91 +75,50 @@ func executorRequests(_ context.Context, obj client.Object) []reconcile.Request 
 }
 
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	var connect spark.SparkConnect
-	if err := r.Get(ctx, req.NamespacedName, &connect); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	if !connect.DeletionTimestamp.IsZero() || jobframework.QueueNameForObject(&connect) == "" {
-		return ctrl.Result{}, nil
-	}
-
-	var wl kueue.Workload
-	wlKey := client.ObjectKey{Namespace: connect.Namespace, Name: workloadName(&connect)}
-	wlErr := r.APIReader.Get(ctx, wlKey, &wl)
-	if client.IgnoreNotFound(wlErr) != nil {
-		return ctrl.Result{}, wlErr
-	}
-	if wlErr == nil {
-		if !metav1.IsControlledBy(&wl, &connect) {
-			return ctrl.Result{}, reconcile.TerminalError(fmt.Errorf("workload %q has a different owner", wl.Name))
-		}
-		if !wl.DeletionTimestamp.IsZero() {
-			return ctrl.Result{}, nil
-		}
-		if apimeta.IsStatusConditionTrue(wl.Status.Conditions, kueue.WorkloadEvicted) {
-			return r.reconcileEviction(ctx, &connect, &wl)
-		}
-	}
-
+	job := &sparkConnectJob{reader: r.reader}
 	var server corev1.Pod
-	serverKey := client.ObjectKey{Namespace: connect.Namespace, Name: connect.Name + "-server"}
-	if err := r.APIReader.Get(ctx, serverKey, &server); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	if !server.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(&server, &connect) {
-		return ctrl.Result{}, nil
-	}
-	serverGated := hasGate(&server, admissionGate)
-	if apierrors.IsNotFound(wlErr) {
-		if !serverGated {
-			return ctrl.Result{}, nil
-		}
-		newWorkload, err := NewWorkload(&connect, &server)
-		if err != nil {
-			return ctrl.Result{}, reconcile.TerminalError(err)
-		}
-		return ctrl.Result{}, client.IgnoreAlreadyExists(r.Create(ctx, newWorkload))
-	}
-	if !hasActiveAdmission(&wl) {
-		return ctrl.Result{}, nil
-	}
-	admittedUID := types.UID(wl.Annotations[admittedServerUIDAnnotation])
-	if admittedUID != server.UID {
-		if admittedUID != "" {
-			remaining, err := r.hasServerDependents(ctx, connect.Namespace, admittedUID)
-			if err != nil || remaining {
-				return ctrl.Result{RequeueAfter: drainRequeueAfter}, err
-			}
-		}
-		return ctrl.Result{}, r.recordServerUID(ctx, &wl, server.UID)
-	}
-	if !serverGated {
-		return ctrl.Result{}, r.startExecutors(ctx, &connect, &server)
-	}
-	info, err := assignedPodSet(ctx, r.Client, &wl, serverPodSet)
-	if err != nil {
+	err := r.Get(ctx, client.ObjectKey{Namespace: req.Namespace, Name: req.Name + "-server"}, &server)
+	if err == nil {
+		job.server = &server
+	} else if !apierrors.IsNotFound(err) {
 		return ctrl.Result{}, err
 	}
-	before := server.DeepCopy()
-	if err := podset.Merge(ctrl.LoggerFrom(ctx), &server.ObjectMeta, &server.Spec, info); err != nil {
-		return ctrl.Result{}, err
+
+	result, err := r.jobs.ReconcileGenericJob(ctx, req, job)
+	switch {
+	case errors.Is(err, errWaitingForServer):
+		// The Spark Operator will create the gated server and trigger our Pod watch.
+		return ctrl.Result{}, nil
+	case errors.Is(err, errDraining), err == nil && job.draining:
+		return ctrl.Result{RequeueAfter: drainRequeueAfter}, nil
+	case err != nil || !job.running || !server.DeletionTimestamp.IsZero():
+		return result, err
 	}
-	removeGate(&server, admissionGate)
-	return ctrl.Result{}, r.Patch(ctx, &server, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	// Executors arrive after the framework has started the server.
+	return result, r.startExecutors(ctx, job)
 }
 
-func (r *Reconciler) startExecutors(ctx context.Context, connect *spark.SparkConnect, server *corev1.Pod) error {
+func (r *Reconciler) startExecutors(ctx context.Context, job *sparkConnectJob) error {
+	server := job.server
 	var executors corev1.PodList
-	if err := r.List(ctx, &executors, client.InNamespace(connect.Namespace), client.MatchingLabels{
-		connectNameLabel: connect.Name,
+	if err := r.List(ctx, &executors, client.InNamespace(job.Namespace), client.MatchingLabels{
+		connectNameLabel: job.Name,
 		sparkRoleLabel:   "executor",
 	}); err != nil {
 		return err
 	}
+	verified := false
 	for i := range executors.Items {
 		pod := &executors.Items[i]
 		if !pod.DeletionTimestamp.IsZero() || !metav1.IsControlledBy(pod, server) || !hasGate(pod, executorAdmissionGate) {
 			continue
+		}
+		if !verified {
+			wl, err := job.workload(ctx, r.reader)
+			if err != nil || wl == nil || !hasActiveAdmission(wl) || wl.Annotations[admittedServerUIDAnnotation] != string(server.UID) {
+				return err
+			}
+			verified = true
 		}
 		before := pod.DeepCopy()
 		removeGate(pod, executorAdmissionGate)
@@ -171,7 +142,8 @@ func hasActiveAdmission(wl *kueue.Workload) bool {
 	return wl.DeletionTimestamp.IsZero() && wl.Status.Admission != nil &&
 		apimeta.IsStatusConditionTrue(conditions, kueue.WorkloadQuotaReserved) &&
 		apimeta.IsStatusConditionTrue(conditions, kueue.WorkloadAdmitted) &&
-		!apimeta.IsStatusConditionTrue(conditions, kueue.WorkloadEvicted)
+		!apimeta.IsStatusConditionTrue(conditions, kueue.WorkloadEvicted) &&
+		!apimeta.IsStatusConditionTrue(conditions, kueue.WorkloadFinished)
 }
 
 func assignedPodSet(ctx context.Context, c client.Client, wl *kueue.Workload, name kueue.PodSetReference) (podset.PodSetInfo, error) {
@@ -181,5 +153,18 @@ func assignedPodSet(ctx context.Context, c client.Client, wl *kueue.Workload, na
 	if assignment < 0 || template < 0 {
 		return podset.PodSetInfo{}, fmt.Errorf("workload %q has no assignment for PodSet %q", wl.Name, name)
 	}
-	return podset.FromAssignment(ctx, c, &assignments[assignment], &wl.Spec.PodSets[template])
+	info, err := podset.FromAssignment(ctx, c, &assignments[assignment], &wl.Spec.PodSets[template])
+	if err != nil {
+		return podset.PodSetInfo{}, err
+	}
+	for _, check := range wl.Status.AdmissionChecks {
+		for _, update := range check.PodSetUpdates {
+			if update.Name == name {
+				if err := info.Merge(podset.FromUpdate(&update)); err != nil {
+					return podset.PodSetInfo{}, fmt.Errorf("in admission check %q: %w", check.Name, err)
+				}
+			}
+		}
+	}
+	return info, nil
 }

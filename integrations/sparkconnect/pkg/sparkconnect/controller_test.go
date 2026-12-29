@@ -17,22 +17,29 @@ limitations under the License.
 package sparkconnect
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	spark "github.com/kubeflow/spark-operator/v2/api/v1alpha1"
+	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
+	schedulingv1 "k8s.io/api/scheduling/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/events"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+	"sigs.k8s.io/kueue/pkg/controller/core/indexer"
+	"sigs.k8s.io/kueue/pkg/controller/jobframework"
 	"sigs.k8s.io/kueue/pkg/workload"
 )
 
@@ -64,18 +71,25 @@ func sparkConnectWithServer() (*spark.SparkConnect, *corev1.Pod) {
 			}},
 		},
 	}
+	addServerGate(connect)
 	return connect, server
 }
 
 func newTestClient(t *testing.T, objects ...client.Object) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, spark.AddToScheme, kueue.AddToScheme} {
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, schedulingv1.AddToScheme, spark.AddToScheme, kueue.AddToScheme} {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
 	}
-	return fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&kueue.Workload{}).WithObjects(objects...).Build()
+	return fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&kueue.Workload{}).
+		WithIndex(&kueue.Workload{}, jobframework.OwnerReferenceIndexKey(sparkConnectGVK), indexer.WorkloadOwnerIndexFunc(sparkConnectGVK)).
+		WithObjects(&corev1.Namespace{Name: "ns"}).
+		WithObjects(objects...).
+		Build()
 }
 
 func TestReconcileInitialAdmission(t *testing.T) {
@@ -86,7 +100,7 @@ func TestReconcileInitialAdmission(t *testing.T) {
 		Spec: kueue.ResourceFlavorSpec{NodeLabels: map[string]string{"pool": "server"}},
 	}
 	c := newTestClient(t, connect, server, flavor)
-	r := Reconciler{Client: c, APIReader: c}
+	r := NewReconciler(c, c, events.NewFakeRecorder(32))
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(connect)}
 	reconcile := func() {
 		t.Helper()
@@ -133,8 +147,7 @@ func TestReconcileInitialAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile()
-	checkGates(2)
-
+	checkGates(1)
 	reconcile()
 	checkGates(1)
 	if server.Spec.SchedulingGates[0].Name != "other.example.org/gate" || server.Spec.NodeSelector["pool"] != "server" {
@@ -145,9 +158,12 @@ func TestReconcileInitialAdmission(t *testing.T) {
 func TestReconcilePreemptionWaitsForOldExecutors(t *testing.T) {
 	ctx := t.Context()
 	connect, server := sparkConnectWithServer()
+	// The ServiceAccount admission plugin generates a new volume name for each Pod.
+	server.Spec.Containers[0].VolumeMounts = []corev1.VolumeMount{{Name: "kube-api-access-abcde", MountPath: "/var/run/secrets/kubernetes.io/serviceaccount"}}
 	replacement := server.DeepCopy()
 	replacement.UID = "replacement-server"
-	wl, err := NewWorkload(connect, server)
+	replacement.Spec.Containers[0].VolumeMounts[0].Name = "kube-api-access-fghij"
+	wl, err := jobframework.ConstructWorkload(ctx, newTestClient(t), &sparkConnectJob{SparkConnect: *connect, server: server}, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +189,7 @@ func TestReconcilePreemptionWaitsForOldExecutors(t *testing.T) {
 	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(connect)}
 	reconcile := func() {
 		t.Helper()
-		r := Reconciler{Client: c, APIReader: c}
+		r := NewReconciler(c, c, events.NewFakeRecorder(32))
 		if _, err := r.Reconcile(ctx, req); err != nil {
 			t.Fatal(err)
 		}
@@ -213,6 +229,12 @@ func TestReconcilePreemptionWaitsForOldExecutors(t *testing.T) {
 		t.Fatal("replacement Server started before a fresh admission")
 	}
 
+	// Once the old reservation is released, reconcile the new Pod template.
+	reconcile()
+	checkQuota(false)
+	if got := wl.Spec.PodSets[0].Template.Spec.Containers[0].VolumeMounts[0].Name; got != "kube-api-access-fghij" {
+		t.Fatalf("replacement server template was not refreshed: %q", got)
+	}
 	apimeta.SetStatusCondition(&wl.Status.Conditions, metav1.Condition{Type: kueue.WorkloadEvicted, Status: metav1.ConditionFalse, Reason: "Test"})
 	for _, condition := range []string{kueue.WorkloadAdmitted, kueue.WorkloadQuotaReserved} {
 		apimeta.SetStatusCondition(&wl.Status.Conditions, metav1.Condition{Type: condition, Status: metav1.ConditionTrue, Reason: "Test"})
@@ -265,10 +287,157 @@ func executorFor(connect *spark.SparkConnect, serverUID types.UID, name string) 
 	}
 }
 
-func TestNewWorkloadRejectsDynamicAllocation(t *testing.T) {
-	connect, server := sparkConnectWithServer()
+func TestExecutorPodSetRejectsDynamicAllocation(t *testing.T) {
+	connect, _ := sparkConnectWithServer()
 	connect.Spec.SparkConf["spark.dynamicAllocation.enabled"] = "true"
-	if _, err := NewWorkload(connect, server); err == nil {
+	if _, err := executorPodSetFor(connect); err == nil {
 		t.Fatal("created a Workload for a dynamically sized SparkConnect")
+	}
+}
+
+func TestTopologyAssignmentFailsBeforeUngating(t *testing.T) {
+	ctx := t.Context()
+	connect, server := sparkConnectWithServer()
+	c := newTestClient(t, connect, server)
+	r := NewReconciler(c, c, events.NewFakeRecorder(32))
+	req := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(connect)}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	var wl kueue.Workload
+	key := client.ObjectKey{Namespace: connect.Namespace, Name: workloadName(connect)}
+	if err := c.Get(ctx, key, &wl); err != nil {
+		t.Fatal(err)
+	}
+	wl.Status.Admission = &kueue.Admission{ClusterQueue: "cq", PodSetAssignments: []kueue.PodSetAssignment{
+		{Name: serverPodSet}, {Name: executorPodSet, TopologyAssignment: &kueue.TopologyAssignment{}},
+	}}
+	for _, typ := range []string{kueue.WorkloadQuotaReserved, kueue.WorkloadAdmitted} {
+		apimeta.SetStatusCondition(&wl.Status.Conditions, metav1.Condition{Type: typ, Status: metav1.ConditionTrue, Reason: "Test"})
+	}
+	if err := c.Status().Update(ctx, &wl); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Reconcile(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, key, &wl); err != nil {
+		t.Fatal(err)
+	}
+	cond := apimeta.FindStatusCondition(wl.Status.Conditions, kueue.WorkloadFinished)
+	if cond == nil || cond.Status != metav1.ConditionTrue || cond.Reason != jobframework.FailedToStartFinishedReason || !strings.Contains(cond.Message, "topology assignments") {
+		t.Fatalf("missing explicit topology failure: %+v", cond)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(server), server); err != nil {
+		t.Fatal(err)
+	}
+	if !hasGate(server, admissionGate) {
+		t.Fatal("server started with an unsupported topology assignment")
+	}
+}
+
+func TestExistingUngatedServiceIsNotStopped(t *testing.T) {
+	ctx := t.Context()
+	connect, server := sparkConnectWithServer()
+	connect.Spec.Server.Template = nil
+	server.Spec.SchedulingGates = nil
+	c := newTestClient(t, connect, server)
+	r := NewReconciler(c, c, events.NewFakeRecorder(32))
+	if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(connect)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(ctx, client.ObjectKeyFromObject(server), server); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rawConnect(t *testing.T, obj *spark.SparkConnect) runtime.RawExtension {
+	t.Helper()
+	data, err := json.Marshal(obj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runtime.RawExtension{Raw: data}
+}
+
+func TestAddingPriorityAfterReservation(t *testing.T) {
+	connect, server := sparkConnectWithServer()
+	wl, err := jobframework.ConstructWorkload(t.Context(), newTestClient(t), &sparkConnectJob{SparkConnect: *connect, server: server}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apimeta.SetStatusCondition(&wl.Status.Conditions, metav1.Condition{Type: kueue.WorkloadQuotaReserved, Status: metav1.ConditionTrue, Reason: "Test"})
+	updated := connect.DeepCopy()
+	updated.Labels["kueue.x-k8s.io/priority-class"] = "urgent"
+	w := serverWebhook{reader: newTestClient(t, wl)}
+	resp := w.Handle(t.Context(), admission.Request{Operation: admissionv1.Update, OldObject: rawConnect(t, connect), Object: rawConnect(t, updated)})
+	if resp.Allowed || resp.Result == nil || !strings.Contains(resp.Result.Message, "priority-class") {
+		t.Fatalf("expected rejection of a new priority class after reservation, got %+v", resp)
+	}
+}
+
+func TestExistingUngatedServiceWebhooks(t *testing.T) {
+	connect, server := sparkConnectWithServer()
+	connect.Spec.Server.Template = nil
+	server.Spec.SchedulingGates = nil
+	c := newTestClient(t, connect, server)
+	t.Run("metadata update", func(t *testing.T) {
+		updated := connect.DeepCopy()
+		updated.Annotations = map[string]string{"example.com/note": "legacy"}
+		resp := (serverWebhook{reader: c}).Handle(t.Context(), admission.Request{
+			Operation: admissionv1.Update, OldObject: rawConnect(t, connect), Object: rawConnect(t, updated),
+		})
+		if !resp.Allowed || len(resp.Patches) != 0 {
+			t.Fatalf("expected unchanged update, got %+v", resp)
+		}
+	})
+	t.Run("replacement executor", func(t *testing.T) {
+		pod := executorFor(connect, server.UID, "replacement")
+		pod.Spec.SchedulingGates = nil
+		pod.Labels["kueue.x-k8s.io/queue-name"] = "local"
+		w := executorWebhook{reader: c, client: c}
+		if err := w.placeExecutor(t.Context(), connect.Namespace, connect.Name, pod); err != nil {
+			t.Fatal(err)
+		}
+		if hasGate(pod, executorAdmissionGate) {
+			t.Fatal("gated an executor for an unmanaged server")
+		}
+	})
+}
+
+func TestUnsupportedSparkConf(t *testing.T) {
+	for _, key := range []string{
+		"spark.executor.resource.gpu.amount",
+		"spark.executor.resource.fpga.discoveryScript",
+		"spark.executor.resource.gpu.discoveryScript",
+		"spark.kubernetes.node.selector.region",
+		"spark.kubernetes.executor.node.selector.pool",
+		"spark.kubernetes.executor.podTemplateFile",
+	} {
+		t.Run(key, func(t *testing.T) {
+			connect, _ := sparkConnectWithServer()
+			connect.Spec.SparkConf[key] = "1"
+			if _, err := executorPodSetFor(connect); err == nil || !strings.Contains(err.Error(), key) {
+				t.Fatalf("expected error identifying %q, got %v", key, err)
+			}
+		})
+	}
+}
+
+func TestStructuredExecutorGPU(t *testing.T) {
+	connect, _ := sparkConnectWithServer()
+	connect.Spec.Executor.GPU = &spark.GPUSpec{Name: "nvidia.com/gpu", Quantity: 2}
+	connect.Spec.SparkConf["spark.executor.resource.gpu.discoveryScript"] = "/opt/spark/gpu.sh"
+	ps, err := executorPodSetFor(connect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gpu := ps.Template.Spec.Containers[0].Resources.Requests["nvidia.com/gpu"]
+	if gpu.Value() != 2 || ps.Count != 2 {
+		t.Fatalf("expected two GPUs for each of two executors, got %s x %d", gpu.String(), ps.Count)
+	}
+	connect.Spec.SparkConf["spark.executor.resource.gpu.amount"] = "8"
+	if _, err := executorPodSetFor(connect); err == nil {
+		t.Fatal("expected the GPU quantity override to be rejected")
 	}
 }
