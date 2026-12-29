@@ -352,6 +352,18 @@ image-pushing-postsubmit: ## Build and push all images and Helm charts.
 	$(MAKE) image-presubmit PUSH=--push
 	$(MAKE) helm-chart-push
 
+# Build all images for the host platform, load them into the local docker and
+# scan them with Trivy. Fails on any fixed OS or Go library vulnerability.
+.PHONY: trivy-scan
+trivy-scan: PLATFORMS=$(HOST_IMAGE_PLATFORM)
+trivy-scan: PUSH=--load
+trivy-scan: debug-image-build importer-image-build kueue-populator-image-build kueue-priority-booster-image-build ## Build all images for the host platform and scan them for fixed vulnerabilities with Trivy.
+	$(HACK_DIR)/testing/trivy/scan.sh \
+		$(IMAGE_REGISTRY)/debug:$(GIT_TAG) \
+		$(IMAGE_REGISTRY)/importer:$(GIT_TAG) \
+		$(IMAGE_REGISTRY)/kueue-populator:$(GIT_TAG) \
+		$(IMAGE_REGISTRY)/kueue-priority-booster:$(GIT_TAG)
+
 ##@ Release
 
 .PHONY: helm-chart-package
