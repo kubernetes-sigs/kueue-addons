@@ -15,6 +15,38 @@ If your repo has certain guidelines for contribution, put them here ahead of the
 - [Contributor License Agreement](https://git.k8s.io/community/CLA.md) - Kubernetes projects require that you sign a Contributor License Agreement (CLA) before we can accept your pull requests
 - [Kubernetes Contributor Guide](https://k8s.dev/guide) - Main contributor documentation, or you can just jump directly to the [contributing page](https://k8s.dev/docs/guide/contributing/)
 - [Contributor Cheat Sheet](https://k8s.dev/cheatsheet) - Common resources for existing developers
+- [AI Tool Usage Policy](https://www.kubernetes.dev/docs/guide/pull-requests/#ai-guidance) - Kubernetes guidance on using AI tools in pull requests
+- [SIG Scheduling Contributor's Guide](https://git.k8s.io/community/sig-scheduling/CONTRIBUTING.md) - Contributing to SIG Scheduling projects
+- Kueue's [Coding Guidelines](https://kueue.sigs.k8s.io/community/contribution_guidelines/coding_guidelines/), [Logging Policy](https://kueue.sigs.k8s.io/community/contribution_guidelines/logging_policy/) and [Writing tests](https://kueue.sigs.k8s.io/community/contribution_guidelines/writing_tests/) - Kueue's contribution guidelines, which also apply here
+
+## Local verification (`make verify`)
+
+Run `make verify` before you open a pull request. It checks that:
+
+- `go.mod` and `go.sum` are tidy in the root module, `hack/tools` and `test/helm`
+- the Go code is formatted with `gofmt`
+- golangci-lint passes
+- the shell scripts pass ShellCheck
+- the `retry.sh` and release utility tests pass
+- the generated RBAC manifests, the Helm chart templates and the Kueue version in the charts and the README are up to date
+- the Helm charts lint, render and pass their unit and upgrade tests
+- the release files build
+
+It needs Go, Docker (for ShellCheck), Python 3 (for the release utility tests) and network access to download tools. The other tools are pinned in `hack/tools` and built or downloaded into `bin/`.
+
+Some checks regenerate files and then compare them with git, so commit your changes first. If `gomod-verify`, `manifests-verify` or `kueue-version-verify` fails, review and commit the files it updated.
+
+To run a single check:
+
+- `make ci-lint` - golangci-lint; `make lint-fix` fixes what it can
+- `make fmt-verify` - Go formatting
+- `make gomod-verify` - tidy `go.mod` and `go.sum`
+- `make shell-lint` - ShellCheck, needs Docker
+- `make manifests-verify` - generated manifests and Helm chart templates
+- `make helm-verify` - lints the Helm charts and checks that they render
+- `make helm-unit-test` - Helm chart unit tests and the upgrade tests in `test/helm`
+
+`make help` lists all targets.
 
 ## Mentorship
 
