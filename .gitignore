@@ -8,6 +8,8 @@ release-artifacts
 *.out
 # Kueue CRDs rendered for the integration tests
 config/components/crd/_output
+# External operator CRDs downloaded for integration tests
+dep-crds
 **/.DS_Store
 .idea
 .vscode
