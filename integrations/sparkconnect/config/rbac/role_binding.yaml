@@ -1,0 +1,39 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kueue-sparkconnect
+subjects:
+  - kind: ServiceAccount
+    name: kueue-sparkconnect
+    namespace: kueue-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kueue-sparkconnect
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  namespace: kueue-system
+  name: kueue-sparkconnect
+subjects:
+  - kind: ServiceAccount
+    name: kueue-sparkconnect
+    namespace: kueue-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kueue-sparkconnect
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: kueue-sparkconnect-owner-reader
+subjects:
+  - kind: ServiceAccount
+    name: kueue-controller-manager
+    namespace: kueue-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: kueue-sparkconnect-owner-reader

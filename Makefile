@@ -39,6 +39,7 @@ BIN_DIR ?= $(PROJECT_DIR)/bin
 ARTIFACTS ?= $(PROJECT_DIR)/artifacts
 RELEASE_ARTIFACTS ?= $(PROJECT_DIR)/release-artifacts
 TOOLS_DIR := $(PROJECT_DIR)/tools
+INTEGRATIONS_DIR := $(PROJECT_DIR)/integrations
 EXTENSIONS_DIR := $(PROJECT_DIR)/extensions
 HACK_DIR := $(PROJECT_DIR)/hack
 HACK_TOOLS_DIR := $(HACK_DIR)/tools
@@ -110,6 +111,7 @@ E2E_ENV = ARTIFACTS=$(ARTIFACTS) E2E_KIND_VERSION=$(E2E_KIND_VERSION) E2E_KUEUE_
 
 # Kueue CRDs used by the integration tests, taken from the kueue Go module.
 KUEUE_MODULE_DIR = $(shell $(GO_CMD) mod download sigs.k8s.io/kueue && $(GO_CMD) list -m -f '{{.Dir}}' sigs.k8s.io/kueue)
+SPARK_MODULE_DIR = $(shell $(GO_CMD) mod download github.com/kubeflow/spark-operator/v2 && $(GO_CMD) list -m -f '{{.Dir}}' github.com/kubeflow/spark-operator/v2)
 CRD_OUTPUT_DIR := $(PROJECT_DIR)/config/components/crd/_output
 
 .PHONY: all
@@ -144,8 +146,13 @@ test: gotestsum ## Run unit tests.
 		$(shell $(GO_CMD) list ./... | grep -vE '/test/(integration|e2e)/') \
 		-coverprofile "$(ARTIFACTS)/cover.out"
 
+.PHONY: sparkconnect-crd
+sparkconnect-crd:
+	@mkdir -p $(CRD_OUTPUT_DIR)
+	install -m 0644 $(SPARK_MODULE_DIR)/config/crd/bases/sparkoperator.k8s.io_sparkconnects.yaml $(CRD_OUTPUT_DIR)/
+
 .PHONY: test-integration
-test-integration: kueue-crds envtest ginkgo ## Run integration tests.
+test-integration: sparkconnect-crd kueue-crds envtest ginkgo ## Run integration tests.
 	mkdir -p $(ARTIFACTS)
 	KUBEBUILDER_ASSETS="$$($(ENVTEST) use $(ENVTEST_K8S_VERSION) -p path)" \
 	PROJECT_DIR=$(PROJECT_DIR)/ \
@@ -156,7 +163,7 @@ test-integration: kueue-crds envtest ginkgo ## Run integration tests.
 test-e2e: kueue-populator-test-e2e ## Run all e2e tests.
 
 .PHONY: manifests
-manifests: kueue-populator-manifests kueue-priority-booster-manifests ## Generate the RBAC manifests of all extensions.
+manifests: kueue-populator-manifests kueue-priority-booster-manifests kueue-sparkconnect-manifests ## Generate the RBAC and webhook manifests.
 
 .PHONY: update-helm
 update-helm: kueue-priority-booster-update-helm ## Generate the Helm chart templates of all extensions from their manifests.
@@ -211,9 +218,9 @@ lint-fix: ci-lint ## Fix issues found by golangci-lint where possible.
 
 .PHONY: manifests-verify
 manifests-verify: manifests update-helm ## Verify the generated manifests and Helm chart templates are up to date.
-	@if [ -n "$$(git status --porcelain -- $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates)" ]; then \
-		git status --short -- $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates; \
-		git --no-pager diff $(EXTENSIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates; \
+	@if [ -n "$$(git status --porcelain -- $(EXTENSIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates)" ]; then \
+		git status --short -- $(EXTENSIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates; \
+		git --no-pager diff $(EXTENSIONS_DIR)/*/config $(INTEGRATIONS_DIR)/*/config $(PROJECT_DIR)/charts/*/templates; \
 		echo "The generated manifests are out of date; run make manifests update-helm." >&2; \
 		exit 1; \
 	fi
@@ -362,7 +369,7 @@ helm: $(BIN_DIR) ## Download the pinned helm if necessary.
 image-presubmit: ## Build all images without pushing them.
 	@builder=$$($(DOCKER_BUILDX_CMD) create --driver docker-container) || exit $$?; \
 	trap 'status=$$?; $(DOCKER_BUILDX_CMD) rm "$$builder" || status=1; exit $$status' EXIT; \
-	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build kueue-priority-booster-image-build
+	BUILDX_BUILDER="$$builder" $(MAKE) -j1 debug-image-build importer-image-build kueue-populator-image-build kueue-priority-booster-image-build kueue-sparkconnect-image-build
 
 # Build and push all images with the shared builder of image-presubmit, then
 # push the Helm charts once every image push succeeds.
@@ -571,3 +578,39 @@ kueue-priority-booster-image: PLATFORMS=$(HOST_IMAGE_PLATFORM)
 kueue-priority-booster-image: PUSH=--load
 kueue-priority-booster-image: kueue-priority-booster-image-build ## Build the kueue-priority-booster image and load it into the local docker.
 
+##@ kueue-sparkconnect
+
+SPARKCONNECT_CONFIG := $(INTEGRATIONS_DIR)/sparkconnect/config
+
+.PHONY: kueue-sparkconnect-manifests
+kueue-sparkconnect-manifests: controller-gen ## Generate the SparkConnect RBAC and webhook manifests.
+	$(CONTROLLER_GEN) rbac:roleName=kueue-sparkconnect output:rbac:artifacts:config=$(SPARKCONNECT_CONFIG)/rbac paths="./integrations/sparkconnect"
+	$(CONTROLLER_GEN) rbac:roleName=kueue-sparkconnect-owner-reader webhook paths="./integrations/sparkconnect/pkg/sparkconnect" \
+		output:rbac:artifacts:config=$(SPARKCONNECT_CONFIG)/rbac/owner output:webhook:artifacts:config=$(SPARKCONNECT_CONFIG)/webhook
+
+.PHONY: kueue-sparkconnect-build
+kueue-sparkconnect-build: ## Build the kueue-sparkconnect binary.
+	$(GO_BUILD_ENV) $(GO_CMD) build -ldflags="$(LD_FLAGS)" -o $(BIN_DIR)/kueue-sparkconnect ./integrations/sparkconnect
+
+.PHONY: kueue-sparkconnect-image-build
+kueue-sparkconnect-image-build: ## Build the kueue-sparkconnect image.
+	$(IMAGE_BUILD_CMD) \
+		-t $(IMAGE_REGISTRY)/kueue-sparkconnect:$(GIT_TAG) \
+		-t $(IMAGE_REGISTRY)/kueue-sparkconnect:$(RELEASE_BRANCH) \
+		--platform=$(PLATFORMS) \
+		--build-arg BASE_IMAGE=$(BASE_IMAGE) \
+		--build-arg BUILDER_IMAGE=$(BUILDER_IMAGE) \
+		--build-arg CGO_ENABLED=$(CGO_ENABLED) \
+		$(PUSH) \
+		$(IMAGE_BUILD_EXTRA_OPTS) \
+		-f $(INTEGRATIONS_DIR)/sparkconnect/Dockerfile $(PROJECT_DIR)
+
+.PHONY: kueue-sparkconnect-image-push
+kueue-sparkconnect-image-push: PUSH=--push
+kueue-sparkconnect-image-push: kueue-sparkconnect-image-build ## Build and push the kueue-sparkconnect image to the registry.
+
+# Build a local $(IMAGE_REGISTRY)/kueue-sparkconnect image for the host platform.
+.PHONY: kueue-sparkconnect-image
+kueue-sparkconnect-image: PLATFORMS=$(HOST_IMAGE_PLATFORM)
+kueue-sparkconnect-image: PUSH=--load
+kueue-sparkconnect-image: kueue-sparkconnect-image-build ## Build the kueue-sparkconnect image and load it into the local docker.

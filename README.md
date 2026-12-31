@@ -22,13 +22,7 @@ Learn more about the plan in [kubernetes-sigs/kueue#20918](https://github.com/ku
 | [debug](tools/debug) | A minimal image to attach to a running Kueue Pod with `kubectl debug`. |
 | [kueue-populator](extensions/kueue-populator) | Creates a LocalQueue in every namespace that matches the `namespaceSelector` of a ClusterQueue. Deploy it with its [Helm chart](charts/kueue-populator). |
 | [kueue-priority-booster](extensions/kueue-priority-booster) | Lowers the priority of a Workload after it has run for a while, so that pending Workloads with the same priority can preempt it (time sharing). Deploy it with its [Helm chart](charts/kueue-priority-booster). |
-
-<details>
-<summary><strong>Coming next:</strong> integrations with Kueue</summary>
-
-- **Integrations:** new integrations with Kueue, such as SparkConnect ([kubernetes-sigs/kueue#20440](https://github.com/kubernetes-sigs/kueue/issues/20440)), and later some of the built-in ones.
-
-</details>
+| [kueue-sparkconnect](integrations/sparkconnect) | Queues a Kubeflow SparkConnect server and a fixed number of executors as one Kueue Workload. |
 
 ## Get started
 
@@ -43,6 +37,7 @@ us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/importer:main
 us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/debug:main
 us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-populator:main
 us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-priority-booster:main
+us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-sparkconnect:main
 ```
 
 <details>

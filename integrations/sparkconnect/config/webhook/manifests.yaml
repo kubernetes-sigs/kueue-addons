@@ -1,0 +1,59 @@
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: MutatingWebhookConfiguration
+metadata:
+  name: kueue-sparkconnect
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: kueue-sparkconnect-webhook
+      namespace: kueue-system
+      path: /mutate-executor
+  failurePolicy: Fail
+  name: executor.sparkconnect.kueue.x-k8s.io
+  objectSelector:
+    matchExpressions:
+    - key: sparkoperator.k8s.io/connect-name
+      operator: Exists
+    - key: kueue.x-k8s.io/queue-name
+      operator: Exists
+    matchLabels:
+      spark-role: executor
+  rules:
+  - apiGroups:
+    - ""
+    apiVersions:
+    - v1
+    operations:
+    - CREATE
+    resources:
+    - pods
+  sideEffects: None
+  timeoutSeconds: 5
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: kueue-sparkconnect-webhook
+      namespace: kueue-system
+      path: /mutate-sparkconnect
+  failurePolicy: Fail
+  name: sparkconnect.kueue.x-k8s.io
+  objectSelector:
+    matchExpressions:
+    - key: kueue.x-k8s.io/queue-name
+      operator: Exists
+  rules:
+  - apiGroups:
+    - sparkoperator.k8s.io
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - sparkconnects
+  sideEffects: None
+  timeoutSeconds: 5
