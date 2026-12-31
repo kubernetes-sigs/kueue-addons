@@ -1,0 +1,35 @@
+name: Generate SBOM
+description: Generates an SPDX SBOM and uploads it to the GitHub release.
+
+inputs:
+  tag:
+    description: Release tag (e.g. v0.1.0)
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Determine Go minor version
+      id: go-minor
+      shell: bash
+      run: echo "minor=$(awk '/^go /{split($2, v, "."); print v[1] "." v[2]; exit}' go.mod)" >> "$GITHUB_OUTPUT"
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: '${{ steps.go-minor.outputs.minor }}.x'
+        check-latest: true
+        cache: true
+    - name: Install bom
+      uses: kubernetes-sigs/release-actions/setup-bom@635e7cdba1d8c90b760e991a5334cd5b6c38cc1d # main
+      with:
+        bom-release: '0.7.1'
+    - name: Generate SBOM
+      shell: bash
+      env:
+        TAG: ${{ inputs.tag }}
+      run: bom generate --format=json -o "/tmp/kueue-addons-$TAG.spdx.json" .
+    - name: Upload SBOM
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        TAG: ${{ inputs.tag }}
+      run: gh release upload "$TAG" "/tmp/kueue-addons-$TAG.spdx.json"

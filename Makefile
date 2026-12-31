@@ -443,6 +443,20 @@ prepare-release: yq ## Set the versions to RELEASE_VERSION (vX.Y.Z) and the stag
 	perl -pi -e 's/--version [0-9]+\.[0-9]+\.[0-9]+/--version $(RELEASE_VERSION:v%=%)/g' \
 		$(PROJECT_DIR)/charts/*/README.md $(EXTENSIONS_DIR)/*/README.md
 
+# hack/releasing/prepare_pull.sh runs this in the pull request that updates main
+# after a release. It needs the release tag.
+.PHONY: update-security-insights
+update-security-insights: yq ## Set the release in SECURITY-INSIGHTS.yaml to RELEASE_VERSION.
+	@commit=$$(git rev-parse --verify "refs/tags/$(RELEASE_VERSION)^{commit}") || exit $$?; \
+	date=$$(git log -1 --date=short --format=%cd "$$commit") || exit $$?; \
+	COMMIT="$$commit" DATE="$$date" $(YQ) -i ' \
+		.header.last-updated = strenv(DATE) | \
+		.header.last-reviewed = strenv(DATE) | \
+		.header.commit-hash = strenv(COMMIT) | \
+		.header.project-release = "$(RELEASE_VERSION:v%=%)" | \
+		.dependencies.sbom[0].sbom-file = "https://github.com/kubernetes-sigs/kueue-addons/releases/download/$(RELEASE_VERSION)/kueue-addons-$(RELEASE_VERSION).spdx.json" | \
+		.dependencies.sbom[0].sbom-format = "SPDX"' $(PROJECT_DIR)/SECURITY-INSIGHTS.yaml
+
 ##@ Debug
 
 # Build an image that can be used with kubectl debug.

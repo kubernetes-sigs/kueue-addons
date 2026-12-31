@@ -120,6 +120,14 @@ function prepare_branch {
 
   if [[ -n "${make_branch}" ]]; then
     make prepare-release RELEASE_VERSION="${RELEASE_VERSION}" RELEASE_BRANCH="${make_branch}"
+    if [[ "${base}" == "main" ]]; then
+      # With --target all, the pull request for main is opened before the tag exists.
+      if git fetch "${UPSTREAM_REMOTE}" "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}" --force; then
+        make update-security-insights RELEASE_VERSION="${RELEASE_VERSION}"
+      else
+        echo "!!! No tag ${RELEASE_VERSION} yet; SECURITY-INSIGHTS.yaml is not updated."
+      fi
+    fi
   fi
 
   git add -A

@@ -15,9 +15,10 @@
 # limitations under the License.
 
 # Builds the release artifacts from the release tag and creates the draft
-# GitHub release with the changelog from the "Release <version>" issue. Does
-# what the /create-draft-release command of the kubernetes-sigs/kueue release
-# workflow does, without the SBOM and OpenVEX documents.
+# GitHub release with the changelog from the "Release <version>" issue. Then
+# starts the workflows that add the SBOM and OpenVEX documents to the release.
+# Does what the /create-draft-release command of the kubernetes-sigs/kueue
+# release workflow does.
 
 set -o errexit
 set -o nounset
@@ -75,5 +76,10 @@ printf '%s\n' "${CHANGELOG}" | gh release create "${RELEASE_VERSION}" \
   --notes-file - \
   --draft \
   "${WORK_DIR}"/release-artifacts/*
+
+for workflow in sbom.yaml openvex.yaml; do
+  gh workflow run "${workflow}" --repo "${MAIN_REPO}" -f tag="${RELEASE_VERSION}"
+done
+echo "+++ Started the SBOM and OpenVEX workflows; check them at https://github.com/${MAIN_REPO}/actions"
 
 echo "+++ Created the draft release; check it at https://github.com/${MAIN_REPO}/releases"

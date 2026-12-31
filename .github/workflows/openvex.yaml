@@ -1,0 +1,27 @@
+name: OpenVEX
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. v0.1.0)
+        type: string
+        required: true
+
+permissions: {}
+
+jobs:
+  vexctl:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - name: Generate OpenVEX
+        uses: $/.github/actions/generate-openvex
+        with:
+          tag: ${{ inputs.tag }}

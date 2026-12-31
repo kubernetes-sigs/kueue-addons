@@ -31,3 +31,7 @@ filters:
   "kustomization\\.yaml$":
     approvers:
       - release-team
+
+  "^SECURITY-INSIGHTS\\.yaml$":
+    approvers:
+      - release-team

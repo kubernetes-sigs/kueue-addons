@@ -1,0 +1,57 @@
+header:
+  schema-version: 1.0.0
+  expiration-date: '2027-12-29T01:00:00.000Z'
+  last-updated: '2026-12-29'
+  last-reviewed: '2026-12-29'
+  project-url: 'https://github.com/kubernetes-sigs/kueue-addons'
+  changelog: 'https://github.com/kubernetes-sigs/kueue-addons/tree/main/CHANGELOG'
+  license: 'https://github.com/kubernetes-sigs/kueue-addons/blob/main/LICENSE'
+project-lifecycle:
+  status: active
+  bug-fixes-only: false
+  core-maintainers:
+    - https://github.com/kubernetes-sigs/kueue-addons/blob/main/OWNERS
+  release-cycle: 'https://github.com/kubernetes-sigs/kueue-addons/blob/main/RELEASE.md'
+  release-process: >-
+    https://github.com/kubernetes-sigs/kueue-addons/blob/main/.github/ISSUE_TEMPLATE/NEW_RELEASE.md
+contribution-policy:
+  accepts-pull-requests: true
+  accepts-automated-pull-requests: true
+  contributing-policy: 'https://github.com/kubernetes-sigs/kueue-addons/blob/main/CONTRIBUTING.md'
+  code-of-conduct: 'https://github.com/kubernetes-sigs/kueue-addons/blob/main/code-of-conduct.md'
+documentation:
+  - 'https://github.com/kubernetes-sigs/kueue-addons/blob/main/README.md'
+distribution-points:
+  - 'https://github.com/kubernetes-sigs/kueue-addons/releases'
+security-artifacts:
+  threat-model:
+    threat-model-created: false
+  self-assessment:
+    self-assessment-created: false
+security-testing:
+  - tool-type: sca
+    tool-name: Dependabot
+    tool-version: '2'
+    tool-url: 'https://github.com/dependabot'
+    integration:
+      ad-hoc: false
+      ci: true
+      before-release: true
+    comment: dependabot interval set to "weekly"
+security-contacts:
+  - type: email
+    value: kueue-alerts@kubernetes.io
+    primary: true
+  - type: email
+    value: security-discuss-private@kubernetes.io
+    primary: false
+vulnerability-reporting:
+  accepts-vulnerability-reports: true
+  email-contact: security@kubernetes.io
+  security-policy: 'https://kubernetes.io/security/'
+  bug-bounty-available: true
+  bug-bounty-url: 'https://hackerone.com/kubernetes'
+dependencies:
+  third-party-packages: true
+  dependencies-lists:
+    - 'https://github.com/kubernetes-sigs/kueue-addons/blob/main/go.mod'

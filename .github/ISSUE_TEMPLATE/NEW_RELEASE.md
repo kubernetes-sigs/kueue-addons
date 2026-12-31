@@ -30,11 +30,13 @@ Please do not remove items from the checklist
   - Push the tag upstream (triggers Prow to build and publish the staging images and Helm Charts:
     `us-central1-docker.pkg.dev/k8s-staging-images/kueue-addons/kueue-populator:$VERSION`).
 - [ ] Run `./hack/releasing/wait_for_images.sh $VERSION` to await the staging images and Helm Charts.
-- [ ] Create the draft release and promote images and Helm Charts to production (the two steps below are independent and can run in parallel):
+- [ ] Create the draft release and promote images and Helm Charts to production (the draft release and the promotion are independent and can run in parallel):
   - [ ] Run `./hack/releasing/create_draft_release.sh $VERSION`. This will:
     - Extract the changelog from the issue description.
     - Generate the artifacts in the `release-artifacts` folder from the release tag.
     - Create the draft release pointing to the tag, with the changelog and the artifacts.
+    - Start the [SBOM](https://github.com/kubernetes-sigs/kueue-addons/actions/workflows/sbom.yaml) and [OpenVEX](https://github.com/kubernetes-sigs/kueue-addons/actions/workflows/openvex.yaml) workflows.
+  - [ ] Wait for the workflows to add `kueue-addons-$VERSION.spdx.json` and `kueue-addons.vex.json` to the draft release.
   - [ ] Promote images and Helm Charts to production:
     - [ ] Run `GITHUB_USER=<your-user> ./hack/releasing/promote_pull.sh $VERSION` to submit the promotion PR.
     - [ ] Wait for the PR to be merged <!-- K8S_IO_PULL --> <!-- example kubernetes/k8s.io#7899 -->
